@@ -4,15 +4,18 @@ import { useState, useRef, useEffect } from "react";
 // ALL CONSTANTS LIVE HERE. Yearly updates should only touch this top section.
 //
 // WHEN THE IRS ANNOUNCES NEXT YEAR'S LIMITS (usually November):
-//   Update the Next-Year IRS Limits block only.
+//   1. Update the Next-Year IRS Limits block (including the FICA threshold).
+//   2. Replace the next-year payroll calendar and holiday list.
+//   3. Set SHOW_NEXT_YEAR_SWITCH to true.
 //
 // ON JANUARY 1:
 //   1. Copy the Next-Year IRS Limits into the Current-Year IRS Limits.
 //   2. Update PLAN_YEAR.
-//   3. Update FICA_CATCHUP_THRESHOLD ($155,000 for 2027, tested on 2026 FICA wages).
-//   4. Replace the payroll calendar and holiday list with the new year's dates.
-//   5. Leave the Next-Year block as is until the IRS announces the following year.
-//   6. Update the "Last updated" line at the bottom of the page.
+//   3. Copy NEXT_FICA_CATCHUP_THRESHOLD into FICA_CATCHUP_THRESHOLD.
+//   4. Copy the next-year payroll calendar and holidays into the current-year ones.
+//   5. Set SHOW_NEXT_YEAR_SWITCH to false.
+//   6. Leave the Next-Year block as is until the IRS announces the following year.
+//   7. Update the "Last updated" line at the bottom of the page.
 // ══════════════════════════════════════════════════════════════════════════════
 
 // ── Current-Year IRS Limits (main calculator) ─────────────────────────────────
@@ -20,26 +23,29 @@ const PLAN_YEAR = 2026;
 const LIMIT_402G         = 24500;
 const LIMIT_CATCHUP_50   = 8000;
 const LIMIT_CATCHUP_6063 = 11250;
-const LIMIT_415C         = 72000;
 
 // ── FICA Catch-Up Threshold ───────────────────────────────────────────────────
 // Prior-year FICA wages above this amount require catch-up contributions to be Roth.
 const FICA_CATCHUP_THRESHOLD = 150000;
-const FICA_THRESHOLD_DISPLAY = FICA_CATCHUP_THRESHOLD.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 
 // ── Next-Year IRS Limits (Next Year Projection only) ──────────────────────────
 const NEXT_PLAN_YEAR          = 2027;
 const NEXT_LIMIT_402G         = 25500;
 const NEXT_LIMIT_CATCHUP_50   = 8500;
 const NEXT_LIMIT_CATCHUP_6063 = 11750;
+const NEXT_FICA_CATCHUP_THRESHOLD = 155000; // tested on this year's FICA wages
+
+// ── Plan Year Switch ──────────────────────────────────────────────────────────
+// Shows the "this year / next year" switch at the top of the page so users can
+// run the full calculator on next year's limits. Turn on when next year's
+// limits are announced; turn off on January 1.
+const SHOW_NEXT_YEAR_SWITCH = true;
 
 // ── TDI Plan Rules (HCE only) ─────────────────────────────────────────────────
-const MAX_QUALIFIED_PCT = 10;
 const MAX_401K_PCT      = 10;
 const MAX_ESOP_PCT      = 10;
 const MAX_SSEP_PCT      = 10;
 const MAX_TOTAL_PCT     = 20;
-const PAY_PERIODS_PER_YEAR = 52; // weekly payroll
 
 // ── TDI Payroll Calendar (current plan year) ──────────────────────────────────
 // TDIndustries runs weekly payroll. Payday is every Friday.
@@ -72,6 +78,38 @@ const TDI_FRIDAY_HOLIDAYS = new Set([
   "2026-12-25", // Christmas
 ]);
 
+// ── TDI Payroll Calendar (next plan year) ─────────────────────────────────────
+// Used only when the Plan Year Switch is set to next year.
+// PLACEHOLDER: every Friday in 2027 except New Year's Day (52 paydays). The
+// January 1 paycheck is assumed to be paid before the holiday and count toward
+// the prior year. Replace with TDIndustries' official 2027 payroll calendar once received.
+const TDI_PAYDAYS_NEXT = [
+  "2027-01-08", "2027-01-15", "2027-01-22", "2027-01-29",
+  "2027-02-05", "2027-02-12", "2027-02-19", "2027-02-26",
+  "2027-03-05", "2027-03-12", "2027-03-19", "2027-03-26",
+  "2027-04-02", "2027-04-09", "2027-04-16", "2027-04-23", "2027-04-30",
+  "2027-05-07", "2027-05-14", "2027-05-21", "2027-05-28",
+  "2027-06-04", "2027-06-11",
+  "2027-06-18", // Juneteenth observed
+  "2027-06-25",
+  "2027-07-02", "2027-07-09", "2027-07-16", "2027-07-23", "2027-07-30",
+  "2027-08-06", "2027-08-13", "2027-08-20", "2027-08-27",
+  "2027-09-03", "2027-09-10", "2027-09-17", "2027-09-24",
+  "2027-10-01", "2027-10-08", "2027-10-15", "2027-10-22", "2027-10-29",
+  "2027-11-05", "2027-11-12", "2027-11-19", "2027-11-26",
+  "2027-12-03", "2027-12-10", "2027-12-17",
+  "2027-12-24", // Christmas observed
+  "2027-12-31", // New Year's Day 2028 observed
+];
+
+// Next year's Fridays that are federal holidays (cutoff shifts to Thursday)
+const TDI_FRIDAY_HOLIDAYS_NEXT = new Set([
+  "2027-01-01", // New Year's Day
+  "2027-06-18", // Juneteenth observed
+  "2027-12-24", // Christmas observed
+  "2027-12-31", // New Year's Day 2028 observed
+]);
+
 const TDI_CUTOFF_HOUR_CT = 15; // 3:00 PM CT = NYSE market close
 
 function getCentralOffset(date) {
@@ -89,7 +127,7 @@ function getTDICutoffForPayday(payday) {
   // Exception: if that prior Friday is a federal holiday, cutoff shifts to Thursday at 3 PM CT.
   const priorFriday = new Date(payday.getTime() - 7 * 24 * 60 * 60 * 1000);
   const priorFridayStr = `${priorFriday.getUTCFullYear()}-${String(priorFriday.getUTCMonth() + 1).padStart(2, "0")}-${String(priorFriday.getUTCDate()).padStart(2, "0")}`;
-  const isHoliday = TDI_FRIDAY_HOLIDAYS.has(priorFridayStr);
+  const isHoliday = TDI_FRIDAY_HOLIDAYS.has(priorFridayStr) || TDI_FRIDAY_HOLIDAYS_NEXT.has(priorFridayStr);
   const cutoffDay = isHoliday
     ? new Date(priorFriday.getTime() - 24 * 60 * 60 * 1000) // Thursday before
     : priorFriday;
@@ -101,15 +139,15 @@ function getTDICutoffForPayday(payday) {
   );
 }
 
-function computeTDIPeriods() {
+function computeTDIPeriods(paydays) {
   const nowUtcMs = Date.now();
   const nowDate = new Date(nowUtcMs);
   const nowDateStr = `${nowDate.getUTCFullYear()}-${String(nowDate.getUTCMonth() + 1).padStart(2, "0")}-${String(nowDate.getUTCDate()).padStart(2, "0")}`;
-  const periodsTotal = TDI_PAYDAYS.length;
+  const periodsTotal = paydays.length;
   let periodsCompleted = 0, nextPayday = null, nextPaydayStr = null, cutoffDate = null, cutoffPassed = false;
 
-  for (let i = 0; i < TDI_PAYDAYS.length; i++) {
-    const pdStr = TDI_PAYDAYS[i];
+  for (let i = 0; i < paydays.length; i++) {
+    const pdStr = paydays[i];
     if (pdStr <= nowDateStr) { periodsCompleted++; }
     else {
       nextPaydayStr = pdStr;
@@ -125,9 +163,9 @@ function computeTDIPeriods() {
   let firstEligibleCutoff = cutoffPassed ? null : cutoffDate;
 
   if (cutoffPassed && nextPayday) {
-    const nextIdx = TDI_PAYDAYS.findIndex((s) => s === nextPaydayStr);
-    if (nextIdx >= 0 && nextIdx + 1 < TDI_PAYDAYS.length) {
-      firstEligiblePaydayStr = TDI_PAYDAYS[nextIdx + 1];
+    const nextIdx = paydays.findIndex((s) => s === nextPaydayStr);
+    if (nextIdx >= 0 && nextIdx + 1 < paydays.length) {
+      firstEligiblePaydayStr = paydays[nextIdx + 1];
       firstEligiblePayday = new Date(`${firstEligiblePaydayStr}T12:00:00Z`);
       firstEligibleCutoff = getTDICutoffForPayday(firstEligiblePayday);
     }
@@ -171,11 +209,29 @@ function getNextCatchUp(age) {
   if (age >= 50) return NEXT_LIMIT_CATCHUP_50;
   return 0;
 }
+// Limits and payroll calendar for each position of the Plan Year Switch
+const YEAR_SETTINGS = {
+  current: {
+    planYear: PLAN_YEAR, limit402g: LIMIT_402G,
+    catchUp50: LIMIT_CATCHUP_50, catchUp6063: LIMIT_CATCHUP_6063,
+    ficaThreshold: FICA_CATCHUP_THRESHOLD, paydays: TDI_PAYDAYS,
+  },
+  next: {
+    planYear: NEXT_PLAN_YEAR, limit402g: NEXT_LIMIT_402G,
+    catchUp50: NEXT_LIMIT_CATCHUP_50, catchUp6063: NEXT_LIMIT_CATCHUP_6063,
+    ficaThreshold: NEXT_FICA_CATCHUP_THRESHOLD, paydays: TDI_PAYDAYS_NEXT,
+  },
+};
+function catchUpFor(age, Y) {
+  if (age >= 60 && age <= 63) return Y.catchUp6063;
+  if (age >= 50) return Y.catchUp50;
+  return 0;
+}
 function ceilPct(val) { return Math.ceil(val); }
 
 // ── Next-year projection ──────────────────────────────────────────────────────
 // Projects whole-percent rates and per-paycheck dollars to max out the
-// 401(k)/ESOP plan over a full 52-period year at the user's next age, using
+// 401(k)/ESOP plan over a full year of next-year paychecks at the user's next age, using
 // next year's IRS limits. Always recommends pre-tax unless Roth catch-up applies.
 //
 // Roth catch-up test: uses this year's FICA answer as a stand-in for next year.
@@ -254,7 +310,7 @@ function computeNextYearProjection(totalComp, age, fica) {
         { label: `ESOP Roth Catch-Up (${catchUpLabel})`, pct: esopRoth },
       ])
     .filter((r) => r.pct > 0)
-    .map((r) => ({ ...r, perCheck: dollarsAt(r.pct) / PAY_PERIODS_PER_YEAR }));
+    .map((r) => ({ ...r, perCheck: dollarsAt(r.pct) / TDI_PAYDAYS_NEXT.length }));
 
   return {
     nextAge, nextMax, nextCatchUp, nextIs6063, rows, rothChoice, k401Pre,
@@ -300,7 +356,7 @@ function ProjectionBlock({ totalComp, age, fica }) {
         <ProjectionRow key={r.label} label={r.label} pct={r.pct} perCheck={r.perCheck} />
       ))}
       <div style={noteStyle}>
-        Estimated rates at age {proj.nextAge} over a full {PAY_PERIODS_PER_YEAR}-period year, based on your current compensation and your {NEXT_PLAN_YEAR} IRS limit of {fc(proj.nextMax)}{limitBreakdown}. Dollar amounts are estimated per paycheck.
+        Estimated rates at age {proj.nextAge} over a full {TDI_PAYDAYS_NEXT.length}-period year, based on your current compensation and your {NEXT_PLAN_YEAR} IRS limit of {fc(proj.nextMax)}{limitBreakdown}. Dollar amounts are estimated per paycheck.
         {ageMessage && (
           <span style={{ color: ageMessage.color, fontWeight: 600 }}>{" "}{ageMessage.text}</span>
         )}
@@ -688,6 +744,7 @@ function TogglePair({ options, value, onChange, err }) {
           <button
             key={String(opt.val)}
             type="button"
+            aria-pressed={sel}
             onClick={() => onChange(opt.val)}
             style={{
               flex: 1,
@@ -1042,7 +1099,14 @@ function LiveMatrix({ result, isMobile, calcCount, staticMode = false, exampleMo
 
 
 export default function App() {
-  const { periodsLeft, periodsTotal, nextPayday, cutoffDate, cutoffPassed, firstEligiblePayday, firstEligibleCutoff, firstEligiblePaydayStr } = computeTDIPeriods();
+  // Plan Year Switch: "current" = this year's limits and remaining paychecks,
+  // "next" = next year's limits with every paycheck still ahead
+  const [planMode, setPlanMode] = useState("current");
+  const isNextYear = SHOW_NEXT_YEAR_SWITCH && planMode === "next";
+  const Y = isNextYear ? YEAR_SETTINGS.next : YEAR_SETTINGS.current;
+  const ficaThresholdDisplay = fc(Y.ficaThreshold);
+
+  const { periodsLeft, periodsTotal, nextPayday, cutoffDate, cutoffPassed, firstEligiblePayday, firstEligibleCutoff, firstEligiblePaydayStr } = computeTDIPeriods(Y.paydays);
 
   const [baseSalary, setBaseSalary] = useState("");
   const [age, setAge]               = useState("");
@@ -1110,11 +1174,20 @@ export default function App() {
 
   function markDirty() { if (calculated) setIsDirty(true); }
 
+  function changePlanMode(mode) {
+    if (mode === planMode) return;
+    setPlanMode(mode);
+    // The FICA question asks about a different year in each mode, so it must be answered again
+    setFica(null);
+    setErrors((e) => ({ ...e, fica: "" }));
+    markDirty();
+  }
+
   // ── FICA question visibility ──────────────────────────────────────────────
   const parsedAge  = parseInt(age) || 0;
   const parsedBase = parse(baseSalary);
   const catchUpAge = parsedAge >= 50;
-  const ficaVisible = catchUpAge && parsedBase >= FICA_CATCHUP_THRESHOLD;
+  const ficaVisible = catchUpAge && parsedBase >= Y.ficaThreshold;
 
   // Reset fica if it no longer applies
   useEffect(() => {
@@ -1130,10 +1203,6 @@ export default function App() {
   const pSsepPre  = parsePct(rSsepPre);
   const pSsepEsop = parsePct(rSsepEsop);
 
-  // When FICA requires Roth catch-up, derive the Roth percentages directly
-  const liveComp        = parse(baseSalary);
-  const liveCatchUp     = parseInt(age) >= 50 ? getCatchUp(parseInt(age)) : 0;
-  const liveElectiveLimit = LIMIT_402G + liveCatchUp;
 
   const p401kRoth = parsePct(r401kRoth);
   const pEsopRoth = parsePct(rEsopRoth);
@@ -1157,11 +1226,14 @@ export default function App() {
 
   // ── Live dollar preview ─────────────────────────────────────────────────
 
-  // YTD parsed amounts
-  const ytd401kPreAmt  = parse(ytd401kPre);
-  const ytd401kRothAmt = parse(ytd401kRoth);
-  const ytdEsopPreAmt  = parse(ytdEsopPre);
-  const ytdEsopRothAmt = parse(ytdEsopRoth);
+  // YTD parsed amounts (next-year planning assumes nothing contributed yet;
+  // entries are kept so switching back to this year restores them)
+  const ytd401kPreAmt  = isNextYear ? 0 : parse(ytd401kPre);
+  const ytd401kRothAmt = isNextYear ? 0 : parse(ytd401kRoth);
+  const ytdEsopPreAmt  = isNextYear ? 0 : parse(ytdEsopPre);
+  const ytdEsopRothAmt = isNextYear ? 0 : parse(ytdEsopRoth);
+  const ytdSsepPreAmtLive  = isNextYear ? 0 : parse(ytdSsepPre);
+  const ytdSsepEsopAmtLive = isNextYear ? 0 : parse(ytdSsepEsop);
   const ytdQualTotal   = ytd401kPreAmt + ytd401kRothAmt + ytdEsopPreAmt + ytdEsopRothAmt;
 
   function handleRateChange(setter, fieldUsed, bucketChecks, newVal, ref) {
@@ -1241,25 +1313,25 @@ export default function App() {
       setIsCalculating(false);
 
       const totalComp     = base;
-      const catchUp       = getCatchUp(a);
+      const catchUp       = catchUpFor(a, Y);
       const is6063        = a >= 60 && a <= 63;
-      const electiveLimit = LIMIT_402G + catchUp;
+      const electiveLimit = Y.limit402g + catchUp;
 
       // When FICA requires Roth catch-up the 401(k) percentage cap is raised to
       // accommodate both the base limit and catch-up portion — the IRS dollar limit
       // governs what actually counts, not the plan percentage guardrail.
       const ficaRothRequired = catchUp > 0 && fica === true;
       // Under FICA, pre-tax and Roth catch-up are independent buckets with separate ceilings.
-      // Pre-tax cap: LIMIT_402G only. Roth catch-up cap: catchUp only.
+      // Pre-tax cap: Y.limit402g only. Roth catch-up cap: catchUp only.
       // Without FICA, both share the combined electiveLimit under the plan % cap.
       const effective401kPreCap = ficaRothRequired
-        ? Math.ceil((LIMIT_402G / totalComp) * 100)
+        ? Math.ceil((Y.limit402g / totalComp) * 100)
         : MAX_401K_PCT;
       const effective401kRothCap = ficaRothRequired
         ? Math.ceil((catchUp / totalComp) * 100)
         : MAX_401K_PCT;
       const effectiveEsopPreCap = ficaRothRequired
-        ? Math.ceil((LIMIT_402G / totalComp) * 100)
+        ? Math.ceil((Y.limit402g / totalComp) * 100)
         : MAX_ESOP_PCT;
       const effectiveEsopRothCap = ficaRothRequired
         ? Math.ceil((catchUp / totalComp) * 100)
@@ -1314,15 +1386,15 @@ export default function App() {
       // The dollar ceiling governs when deductions stop, not how much comes out per check.
       // For FICA scenario: pre-tax per-paycheck uses the display rate (capped at 10% plan max),
       // not the FICA dollar-ceiling-derived rate, so the per-check figure is accurate.
-      const ppCheck401kPre  = totalComp * (disp401kPre  / 100) / 52;
-      const ppCheck401kRoth = totalComp * (disp401kRoth / 100) / 52;
-      const ppCheckEsopPre  = totalComp * (dispEsopPre  / 100) / 52;
-      const ppCheckEsopRoth = totalComp * (dispEsopRoth / 100) / 52;
+      const ppCheck401kPre  = totalComp * (disp401kPre  / 100) / Y.paydays.length;
+      const ppCheck401kRoth = totalComp * (disp401kRoth / 100) / Y.paydays.length;
+      const ppCheckEsopPre  = totalComp * (dispEsopPre  / 100) / Y.paydays.length;
+      const ppCheckEsopRoth = totalComp * (dispEsopRoth / 100) / Y.paydays.length;
 
-      // When FICA requires Roth catch-up, pre-tax is hard-capped at LIMIT_402G
+      // When FICA requires Roth catch-up, pre-tax is hard-capped at Y.limit402g
       let d401kPreFinal, d401kRothFinal, dEsopPreFinal, dEsopRothFinal;
       if (ficaRothRequired && dQualRaw > effectiveQualLimit) {
-        const preTaxCap = Math.max(LIMIT_402G - (ytdQualTotal - ytd401kRothAmt - ytdEsopRothAmt), 0);
+        const preTaxCap = Math.max(Y.limit402g - (ytdQualTotal - ytd401kRothAmt - ytdEsopRothAmt), 0);
         const preTaxRaw = d401kPre + dEsopPre;
         const preTaxActual = Math.min(preTaxRaw, preTaxCap);
         const preTaxScale = preTaxRaw > 0 ? preTaxActual / preTaxRaw : 1;
@@ -1346,8 +1418,8 @@ export default function App() {
       const dEmployeeTotal = dQualEmployee + dSsepTotal;
 
       // SSEP YTD — informational only
-      const ytdSsepPreAmt  = parse(ytdSsepPre);
-      const ytdSsepEsopAmt = parse(ytdSsepEsop);
+      const ytdSsepPreAmt  = ytdSsepPreAmtLive;
+      const ytdSsepEsopAmt = ytdSsepEsopAmtLive;
       const ytdSsepTotal   = ytdSsepPreAmt + ytdSsepEsopAmt;
 
       const electiveEmployee = dQualEmployee;
@@ -1387,11 +1459,11 @@ export default function App() {
       const catchUpInPlay     = ficaRothRequired; // show whenever restriction applies, regardless of elected amounts
 
       // ── On-track projections ─────────────────────────────────────────────
-      const ppCheckSsepPre  = dSsepPre  / 52;
-      const ppCheckSsepEsop = dSsepEsop / 52;
+      const ppCheckSsepPre  = dSsepPre  / Y.paydays.length;
+      const ppCheckSsepEsop = dSsepEsop / Y.paydays.length;
 
       // Project each bucket forward over remaining paychecks, then cap at its
-      // independent ceiling. FICA-constrained pre-tax caps at LIMIT_402G minus
+      // independent ceiling. FICA-constrained pre-tax caps at Y.limit402g minus
       // pre-tax YTD only. Roth catch-up caps at catchUp minus Roth YTD only.
       // Non-FICA-constrained pre-tax uses the full electiveLimit minus all qual YTD.
       const ytdPreTaxQual = ytd401kPreAmt + ytdEsopPreAmt;
@@ -1400,8 +1472,8 @@ export default function App() {
       let onTrack401kPre, onTrack401kRoth, onTrackEsopPre, onTrackEsopRoth;
 
       if (ficaRothRequired) {
-        // Pre-tax bucket: capped independently at LIMIT_402G
-        const preTaxRoomLeft = Math.max(LIMIT_402G - ytdPreTaxQual, 0);
+        // Pre-tax bucket: capped independently at Y.limit402g
+        const preTaxRoomLeft = Math.max(Y.limit402g - ytdPreTaxQual, 0);
         const preTaxProjected = ppCheck401kPre * periodsLeft + ppCheckEsopPre * periodsLeft;
         const preTaxScale = preTaxProjected > preTaxRoomLeft && preTaxProjected > 0
           ? preTaxRoomLeft / preTaxProjected : 1;
@@ -1448,11 +1520,11 @@ export default function App() {
         paychecksToLimit = Math.min(checksNeeded, periodsLeft);
         // Find the actual payday N checks forward from the first eligible paycheck
         if (firstEligiblePaydayStr) {
-          const startIdx = TDI_PAYDAYS.indexOf(firstEligiblePaydayStr);
+          const startIdx = Y.paydays.indexOf(firstEligiblePaydayStr);
           if (startIdx >= 0) {
             const targetIdx = startIdx + paychecksToLimit - 1;
-            if (targetIdx < TDI_PAYDAYS.length) {
-              limitReachedPayday = new Date(`${TDI_PAYDAYS[targetIdx]}T12:00:00Z`);
+            if (targetIdx < Y.paydays.length) {
+              limitReachedPayday = new Date(`${Y.paydays[targetIdx]}T12:00:00Z`);
             }
             // Roth catch-up limit date — computed independently from Roth room and Roth per-paycheck
             if (ficaRothRequired) {
@@ -1461,8 +1533,8 @@ export default function App() {
                 const rothRoom = Math.max(catchUp - ytdRothQual, 0);
                 const rothChecksNeeded = Math.min(Math.ceil(rothRoom / ppRoth), periodsLeft);
                 const rothTargetIdx = startIdx + rothChecksNeeded - 1;
-                if (rothTargetIdx < TDI_PAYDAYS.length) {
-                  rothLimitReachedPayday = new Date(`${TDI_PAYDAYS[rothTargetIdx]}T12:00:00Z`);
+                if (rothTargetIdx < Y.paydays.length) {
+                  rothLimitReachedPayday = new Date(`${Y.paydays[rothTargetIdx]}T12:00:00Z`);
                 }
               }
             }
@@ -1471,7 +1543,7 @@ export default function App() {
       }
 
       // FICA-split figures — only meaningful when ficaRothRequired
-      const preTaxRoomLeft  = Math.max(LIMIT_402G - ytdPreTaxQual, 0);
+      const preTaxRoomLeft  = Math.max(Y.limit402g - ytdPreTaxQual, 0);
       const rothRoomLeft    = Math.max(catchUp - ytdRothQual, 0);
       const onTrackPreTax   = (onTrack401kPre  - ytd401kPreAmt)  + (onTrackEsopPre  - ytdEsopPreAmt);
       const onTrackRoth     = (onTrack401kRoth - ytd401kRothAmt) + (onTrackEsopRoth - ytdEsopRothAmt);
@@ -1549,7 +1621,7 @@ export default function App() {
 
   const has401kData  = p401kPre > 0 || p401kRoth > 0 || ytd401kPreAmt > 0 || ytd401kRothAmt > 0;
   const hasEsopData  = pEsopPre > 0 || pEsopRoth > 0 || ytdEsopPreAmt > 0 || ytdEsopRothAmt > 0;
-  const hasSsepData  = pSsepPre > 0 || pSsepEsop > 0 || parse(ytdSsepPre) > 0 || parse(ytdSsepEsop) > 0;
+  const hasSsepData  = pSsepPre > 0 || pSsepEsop > 0 || ytdSsepPreAmtLive > 0 || ytdSsepEsopAmtLive > 0;
 
   return (
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", background: T.bg, fontFamily: T.font, overflow: "auto", position: "relative" }}>
@@ -1564,10 +1636,17 @@ export default function App() {
       <div style={{ position: "fixed", inset: 0, opacity: 0.02, pointerEvents: "none", zIndex: 0, backgroundImage: "url(\"data:image/svg+xml,%3Csvg viewBox='0 0 512 512' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E\")" }} />
 
       {/* Header */}
-      <div style={{ position: "relative", zIndex: 1, flexShrink: 0, padding: "10px 20px 8px", borderBottom: `1px solid ${T.border}`, background: T.navy, display: "flex", alignItems: "center" }}>
-        <h1 style={{ margin: 0, fontSize: isMobile ? "1rem" : "1.1rem", fontWeight: 800, color: "#FFFFFF", letterSpacing: "-0.02em" }}>
+      <div style={{ position: "relative", zIndex: 1, flexShrink: 0, padding: "10px 20px 8px", borderBottom: `1px solid ${isNextYear ? T.navy : T.border}`, background: isNextYear ? T.surface : T.navy,
+        // Next year: navy outline on all four sides (2px), drawn inside so the header height never changes
+        boxShadow: isNextYear ? `inset 2px 2px 0 ${T.navy}, inset -2px -1px 0 ${T.navy}` : "none", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, transition: "background 0.2s" }}>
+        <h1 style={{ margin: 0, fontSize: isMobile ? "1rem" : "1.1rem", fontWeight: 800, color: isNextYear ? T.navy : "#FFFFFF", letterSpacing: "-0.02em", transition: "color 0.2s" }}>
           TDIndustries Contribution Assistant
         </h1>
+        {isNextYear && (
+          <span style={{ fontSize: "0.72rem", fontWeight: 700, color: "#FFFFFF", background: T.navy, borderRadius: 999, padding: "3px 10px", fontFamily: T.font, whiteSpace: "nowrap" }}>
+            Planning for {Y.planYear}
+          </span>
+        )}
       </div>
 
       {/* ── How the Limits Work — collapsible guide ── */}
@@ -1748,7 +1827,7 @@ export default function App() {
             {/* IRS dollar limit note */}
             <div style={{ margin: "8px 8px 0", padding: "9px 13px", background: T.skyLight, border: `1px solid ${T.skyBorder}`, borderRadius: T.radius }}>
               <div style={{ fontSize: "0.71rem", color: T.sky, fontFamily: T.font, lineHeight: 1.6 }}>
-                <strong>Note:</strong> The 401(k)/ESOP Plan is also subject to IRS dollar limits — <strong>{fc(LIMIT_402G)} in elective deferrals</strong> for {PLAN_YEAR}{parseInt(age) >= 50 ? `, plus a ${parseInt(age) >= 60 && parseInt(age) <= 63 ? fc(LIMIT_CATCHUP_6063) + " enhanced catch-up (ages 60\u201363)" : fc(LIMIT_CATCHUP_50) + " catch-up contribution"}` : " (a catch-up contribution is available after age 50)"}. The SSEP has no IRS dollar limits.
+                <strong>Note:</strong> The 401(k)/ESOP Plan is also subject to IRS dollar limits — <strong>{fc(Y.limit402g)} in elective deferrals</strong> for {Y.planYear}{parseInt(age) >= 50 ? `, plus a ${parseInt(age) >= 60 && parseInt(age) <= 63 ? fc(Y.catchUp6063) + " enhanced catch-up (ages 60\u201363)" : fc(Y.catchUp50) + " catch-up contribution"}` : " (a catch-up contribution is available after age 50)"}. The SSEP has no IRS dollar limits.
               </div>
             </div>
 
@@ -1770,6 +1849,21 @@ export default function App() {
         <div style={{ background: T.surface, borderRadius: T.radiusLg, border: `1px solid ${T.border}`, boxShadow: T.shadowMd, display: "flex", flexDirection: "column", overflow: "hidden" }}>
           <div style={{ flex: 1, overflowY: isMobile ? "visible" : "auto", padding: "12px 16px 12px" }}>
 
+            {/* Plan Year */}
+            {SHOW_NEXT_YEAR_SWITCH && (
+              <div style={{ marginBottom: 12 }}>
+                <Label tooltip={`Choose Next year to plan for ${NEXT_PLAN_YEAR}. Results use ${NEXT_PLAN_YEAR} IRS limits and assume all ${TDI_PAYDAYS_NEXT.length} of your ${NEXT_PLAN_YEAR} paychecks are still ahead, with nothing contributed for ${NEXT_PLAN_YEAR} yet.`}>Plan Year</Label>
+                <TogglePair
+                  options={[
+                    { label: "Current year", val: "current" },
+                    { label: "Next year", val: "next" },
+                  ]}
+                  value={planMode}
+                  onChange={changePlanMode}
+                />
+              </div>
+            )}
+
             {/* Compensation */}
             <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
               <span style={{ fontSize: "0.68rem", fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: T.textMuted, fontFamily: T.font, whiteSpace: "nowrap" }}>Compensation</span>
@@ -1777,12 +1871,12 @@ export default function App() {
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }} className="mobile-stack">
               <div>
-                <Label tooltip="Your total annual compensation, including base salary and any incentive pay or bonuses you expect to receive this year.">Total Compensation</Label>
+                <Label tooltip={`Your total annual compensation, including base salary and any incentive pay or bonuses you expect to receive in ${Y.planYear}.`}>Total Compensation</Label>
                 <Input value={baseSalary} onChange={(v) => { setBaseSalary(v); markDirty(); }} prefix="$" type="number" commas err={errors.base} inputRef={baseRef} />
                 <FieldErr msg={errors.base} />
               </div>
               <div>
-                <Label tooltip={`Your age as of December 31 of this plan year. Ages 50–59 and 64+ are eligible for a ${fc(LIMIT_CATCHUP_50)} catch-up contribution. Ages 60–63 are eligible for a ${fc(LIMIT_CATCHUP_6063)} enhanced catch-up.`}>Age</Label>
+                <Label tooltip={`Your age as of December 31, ${Y.planYear}. Ages 50–59 and 64+ are eligible for a ${fc(Y.catchUp50)} catch-up contribution. Ages 60–63 are eligible for a ${fc(Y.catchUp6063)} enhanced catch-up.`}>Age</Label>
                 <Input value={age} onChange={(v) => { setAge(v); markDirty(); }} type="number" integersOnly err={errors.age} inputRef={ageRef} placeholder="e.g. 45" />
                 <FieldErr msg={errors.age} />
               </div>
@@ -1791,13 +1885,17 @@ export default function App() {
             {/* FICA question — 50+ and salary at or above $150,000 only */}
             {ficaVisible && (
               <div style={{ marginBottom: 10 }}>
-                <Label tooltip={`Your prior-year FICA wages determine whether catch-up contributions must be Roth after-tax under IRS rules. You can find this amount in Box 3 of your ${PLAN_YEAR - 1} W-2.`}>
-                  Were your {PLAN_YEAR - 1} FICA wages more than {FICA_THRESHOLD_DISPLAY}?
+                <Label tooltip={isNextYear
+                  ? `Your ${Y.planYear - 1} FICA wages determine whether your ${Y.planYear} catch-up contributions must be Roth after-tax under IRS rules. Your ${Y.planYear - 1} W-2 won't be available until January, so check the year-to-date Social Security (FICA) wages on your most recent paystub.`
+                  : `Your prior-year FICA wages determine whether catch-up contributions must be Roth after-tax under IRS rules. You can find this amount in Box 3 of your ${Y.planYear - 1} W-2.`}>
+                  {isNextYear
+                    ? <>Do you expect your {Y.planYear - 1} FICA wages to be more than {ficaThresholdDisplay}?</>
+                    : <>Were your {Y.planYear - 1} FICA wages more than {ficaThresholdDisplay}?</>}
                 </Label>
                 <TogglePair
                   options={[
-                    { label: `Yes — more than ${FICA_THRESHOLD_DISPLAY}`, val: true },
-                    { label: `No — ${FICA_THRESHOLD_DISPLAY} or less`, val: false },
+                    { label: `Yes — more than ${ficaThresholdDisplay}`, val: true },
+                    { label: `No — ${ficaThresholdDisplay} or less`, val: false },
                   ]}
                   value={fica}
                   onChange={(v) => { setFica(v); markDirty(); }}
@@ -1845,19 +1943,23 @@ export default function App() {
                         tooltip="Pay taxes now; earnings are tax-free if Roth account open for at least 5 years AND withdrawn after age 59½ or due to death or disability."
                       />
                     </div>
-                    <Divider label="Year-to-date contributed" tight />
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }} className="mobile-stack">
-                      <div>
-                        <div style={{ marginBottom: 4, fontSize: "0.78rem", fontWeight: 600, color: T.navy, fontFamily: T.font }}>Pre-tax</div>
-                        <Input value={ytd401kPre} onChange={(v) => { setYtd401kPre(v); markDirty(); }} prefix="$" type="number" commas err={errors.ytd401kPre} inputRef={ytd401kPreRef} placeholder="0" />
-                        <FieldErr msg={errors.ytd401kPre} />
+                    {!isNextYear && (
+                      <>
+                      <Divider label="Year-to-date contributed" tight />
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }} className="mobile-stack">
+                        <div>
+                          <div style={{ marginBottom: 4, fontSize: "0.78rem", fontWeight: 600, color: T.navy, fontFamily: T.font }}>Pre-tax</div>
+                          <Input value={ytd401kPre} onChange={(v) => { setYtd401kPre(v); markDirty(); }} prefix="$" type="number" commas err={errors.ytd401kPre} inputRef={ytd401kPreRef} placeholder="0" />
+                          <FieldErr msg={errors.ytd401kPre} />
+                        </div>
+                        <div>
+                          <div style={{ marginBottom: 4, fontSize: "0.78rem", fontWeight: 600, color: T.navy, fontFamily: T.font }}>Roth after-tax</div>
+                          <Input value={ytd401kRoth} onChange={(v) => { setYtd401kRoth(v); markDirty(); }} prefix="$" type="number" commas err={errors.ytd401kRoth} inputRef={ytd401kRothRef} placeholder="0" />
+                          <FieldErr msg={errors.ytd401kRoth} />
+                        </div>
                       </div>
-                      <div>
-                        <div style={{ marginBottom: 4, fontSize: "0.78rem", fontWeight: 600, color: T.navy, fontFamily: T.font }}>Roth after-tax</div>
-                        <Input value={ytd401kRoth} onChange={(v) => { setYtd401kRoth(v); markDirty(); }} prefix="$" type="number" commas err={errors.ytd401kRoth} inputRef={ytd401kRothRef} placeholder="0" />
-                        <FieldErr msg={errors.ytd401kRoth} />
-                      </div>
-                    </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -1897,19 +1999,23 @@ export default function App() {
                         tooltip="Pay taxes now; earnings are tax-free if Roth account open for at least 5 years AND withdrawn after age 59½ or due to death or disability."
                       />
                     </div>
-                    <Divider label="Year-to-date contributed" tight />
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }} className="mobile-stack">
-                      <div>
-                        <div style={{ marginBottom: 4, fontSize: "0.78rem", fontWeight: 600, color: T.navy, fontFamily: T.font }}>Pre-tax</div>
-                        <Input value={ytdEsopPre} onChange={(v) => { setYtdEsopPre(v); markDirty(); }} prefix="$" type="number" commas err={errors.ytdEsopPre} inputRef={ytdEsopPreRef} placeholder="0" />
-                        <FieldErr msg={errors.ytdEsopPre} />
+                    {!isNextYear && (
+                      <>
+                      <Divider label="Year-to-date contributed" tight />
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }} className="mobile-stack">
+                        <div>
+                          <div style={{ marginBottom: 4, fontSize: "0.78rem", fontWeight: 600, color: T.navy, fontFamily: T.font }}>Pre-tax</div>
+                          <Input value={ytdEsopPre} onChange={(v) => { setYtdEsopPre(v); markDirty(); }} prefix="$" type="number" commas err={errors.ytdEsopPre} inputRef={ytdEsopPreRef} placeholder="0" />
+                          <FieldErr msg={errors.ytdEsopPre} />
+                        </div>
+                        <div>
+                          <div style={{ marginBottom: 4, fontSize: "0.78rem", fontWeight: 600, color: T.navy, fontFamily: T.font }}>Roth after-tax</div>
+                          <Input value={ytdEsopRoth} onChange={(v) => { setYtdEsopRoth(v); markDirty(); }} prefix="$" type="number" commas err={errors.ytdEsopRoth} inputRef={ytdEsopRothRef} placeholder="0" />
+                          <FieldErr msg={errors.ytdEsopRoth} />
+                        </div>
                       </div>
-                      <div>
-                        <div style={{ marginBottom: 4, fontSize: "0.78rem", fontWeight: 600, color: T.navy, fontFamily: T.font }}>Roth after-tax</div>
-                        <Input value={ytdEsopRoth} onChange={(v) => { setYtdEsopRoth(v); markDirty(); }} prefix="$" type="number" commas err={errors.ytdEsopRoth} inputRef={ytdEsopRothRef} placeholder="0" />
-                        <FieldErr msg={errors.ytdEsopRoth} />
-                      </div>
-                    </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -1922,7 +2028,7 @@ export default function App() {
                   isOpen={showSsep}
                   onToggle={() => setShowSsep(v => !v)}
                   hasData={hasSsepData && !showSsep}
-                  hint={!showSsep && (parse(ytdSsepPre) + parse(ytdSsepEsop)) > 0 ? `${fc(parse(ytdSsepPre) + parse(ytdSsepEsop))} entered` : undefined}
+                  hint={!showSsep && (ytdSsepPreAmtLive + ytdSsepEsopAmtLive) > 0 ? `${fc(ytdSsepPreAmtLive + ytdSsepEsopAmtLive)} entered` : undefined}
                   onClear={() => {
                     setRSsepPre(""); setRSsepEsop("");
                     setYtdSsepPre(""); setYtdSsepEsop("");
@@ -1949,17 +2055,21 @@ export default function App() {
                         tooltip="Reduces your taxable income now; pay taxes later when withdrawn as ordinary income."
                       />
                     </div>
-                    <Divider label="Year-to-date contributed" tight />
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }} className="mobile-stack">
-                      <div>
-                        <div style={{ marginBottom: 4, fontSize: "0.78rem", fontWeight: 600, color: T.navy, fontFamily: T.font }}>Pre-tax</div>
-                        <Input value={ytdSsepPre} onChange={(v) => { setYtdSsepPre(v); markDirty(); }} prefix="$" type="number" commas placeholder="0" />
+                    {!isNextYear && (
+                      <>
+                      <Divider label="Year-to-date contributed" tight />
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }} className="mobile-stack">
+                        <div>
+                          <div style={{ marginBottom: 4, fontSize: "0.78rem", fontWeight: 600, color: T.navy, fontFamily: T.font }}>Pre-tax</div>
+                          <Input value={ytdSsepPre} onChange={(v) => { setYtdSsepPre(v); markDirty(); }} prefix="$" type="number" commas placeholder="0" />
+                        </div>
+                        <div>
+                          <div style={{ marginBottom: 4, fontSize: "0.78rem", fontWeight: 600, color: T.navy, fontFamily: T.font }}>ESOP</div>
+                          <Input value={ytdSsepEsop} onChange={(v) => { setYtdSsepEsop(v); markDirty(); }} prefix="$" type="number" commas placeholder="0" />
+                        </div>
                       </div>
-                      <div>
-                        <div style={{ marginBottom: 4, fontSize: "0.78rem", fontWeight: 600, color: T.navy, fontFamily: T.font }}>ESOP</div>
-                        <Input value={ytdSsepEsop} onChange={(v) => { setYtdSsepEsop(v); markDirty(); }} prefix="$" type="number" commas placeholder="0" />
-                      </div>
-                    </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -2072,14 +2182,19 @@ export default function App() {
                 {/* 402(g) warning */}
                 {result.electiveOver402g > 0 && (
                   <NoteBox color={T.amber} bg={T.amberLight} border={T.amberBorder}>
-                    <strong>Annual contribution limit exceeded:</strong> Your elected qualified plan contributions of {fc(result.electiveEmployee + result.ytdQualTotal)} exceed the {result.catchUp > 0 ? `${fc(result.electiveLimit)} limit (${fc(LIMIT_402G)} base + ${fc(result.catchUp)} catch-up)` : `${fc(LIMIT_402G)} annual limit`} for {PLAN_YEAR} by {fc(result.electiveOver402g)}. Please adjust your rates to stay within the limit.
+                    <strong>Annual contribution limit exceeded:</strong> Your elected qualified plan contributions of {fc(result.electiveEmployee + result.ytdQualTotal)} exceed the {result.catchUp > 0 ? `${fc(result.electiveLimit)} limit (${fc(Y.limit402g)} base + ${fc(result.catchUp)} catch-up)` : `${fc(Y.limit402g)} annual limit`} for {Y.planYear} by {fc(result.electiveOver402g)}. Please adjust your rates to stay within the limit.
                   </NoteBox>
                 )}
 
                 {/* Qualified ESOP card — always shown after calculation */}
                 <div style={{ border: `1px solid ${T.amberBorder}`, borderRadius: T.radius, overflow: "hidden" }}>
                   <div style={{ padding: "8px 14px 6px", background: T.amberLight, borderBottom: `1px solid ${T.amberBorder}`, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <span style={{ fontSize: "0.82rem", fontWeight: 700, color: T.navy, fontFamily: T.font }}>401(k)/ESOP Plan</span>
+                    <span style={{ fontSize: "0.82rem", fontWeight: 700, color: T.navy, fontFamily: T.font, display: "flex", alignItems: "center", gap: 8 }}>
+                      401(k)/ESOP Plan
+                      {isNextYear && (
+                        <span style={{ fontSize: "0.66rem", fontWeight: 700, color: T.navy, background: T.navyLight, border: `1px solid ${T.navyBorder}`, borderRadius: 999, padding: "1px 8px" }}>{Y.planYear}</span>
+                      )}
+                    </span>
                     {result.hasQualContribs && (() => {
                       const onTrack = result.ficaRothRequired
                         ? (result.unusedPreTax < 1 && result.unusedRoth < 1)
@@ -2160,7 +2275,7 @@ export default function App() {
                   >
                       {/* 1. Contribution Limits */}
                       <Divider label="Contribution Limits" />
-                      <SummaryLine label="Annual limit" value={fc(LIMIT_402G)} indent />
+                      <SummaryLine label="Annual limit" value={fc(Y.limit402g)} indent />
                       {result.catchUp > 0 && (
                         <SummaryLine label={`Catch-up (${result.is6063 ? "ages 60–63" : "age 50+"})`} value={fc(result.catchUp)} indent />
                       )}
@@ -2295,7 +2410,7 @@ export default function App() {
                         </>
                       )}
 
-                      <ProjectionBlock totalComp={result.totalComp} age={result.age} fica={fica} />
+                      {!isNextYear && <ProjectionBlock totalComp={result.totalComp} age={result.age} fica={fica} />}
                     </DetailPanel>
                 </div>
 
@@ -2416,7 +2531,7 @@ export default function App() {
                 {/* Roth catch-up required NoteBox - below Total Employee Contributions */}
                 {result.catchUpInPlay && (
                   <NoteBox color="#3D4A5C" bg="#F1F3F6" border="#C4CDD9">
-                    <strong>Roth catch-up required:</strong> Because your prior-year FICA wages exceeded {FICA_THRESHOLD_DISPLAY}, your {PLAN_YEAR} catch-up contributions of {fc(result.catchUp)} must be Roth after-tax. Your {fc(LIMIT_402G)} base limit may be any mix of pre-tax and Roth.
+                    <strong>Roth catch-up required:</strong> Because {isNextYear ? <>you expect your {Y.planYear - 1} FICA wages to be more than {ficaThresholdDisplay}</> : <>your prior-year FICA wages exceeded {ficaThresholdDisplay}</>}, your {Y.planYear} catch-up contributions of {fc(result.catchUp)} must be Roth after-tax. Your {fc(Y.limit402g)} base limit may be any mix of pre-tax and Roth.
                   </NoteBox>
                 )}
 
@@ -2427,7 +2542,7 @@ export default function App() {
           {/* Pay Schedule — at the bottom, logistics close */}
           <div style={{ marginTop: 12, background: T.surface, borderRadius: T.radius, border: `1px solid ${T.border}`, boxShadow: T.shadow, overflow: "hidden" }}>
             <div style={{ fontSize: "0.68rem", fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: T.textSub, fontFamily: T.font, padding: "7px 16px 6px", borderBottom: `1px solid ${T.border}` }}>
-              Pay Schedule
+              Pay Schedule{isNextYear ? ` (${Y.planYear})` : ""}
             </div>
             <div style={{ padding: "7px 16px 8px", display: "flex", flexDirection: "column", gap: 4 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", fontFamily: T.font }}>
@@ -2436,7 +2551,7 @@ export default function App() {
               </div>
               {nextPayday && (
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", fontFamily: T.font }}>
-                  <span style={{ fontSize: "0.78rem", color: T.textSub }}>Next payday</span>
+                  <span style={{ fontSize: "0.78rem", color: T.textSub }}>{isNextYear ? `First ${Y.planYear} payday` : "Next payday"}</span>
                   <span style={{ fontSize: "0.78rem", fontWeight: cutoffPassed ? 400 : 600, color: cutoffPassed ? T.textMuted : T.text }}>
                     {cutoffPassed
                       ? <>{fmtPayday(nextPayday)} <span style={{ fontWeight: 400, color: T.textMuted }}>{" — deadline passed"}</span></>
@@ -2446,7 +2561,7 @@ export default function App() {
               )}
               {cutoffPassed && firstEligiblePayday && (
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", fontFamily: T.font }}>
-                  <span style={{ fontSize: "0.78rem", color: T.textSub }}>Next available payday</span>
+                  <span style={{ fontSize: "0.78rem", color: T.textSub }}>{isNextYear ? `First available ${Y.planYear} payday` : "Next available payday"}</span>
                   <span style={{ fontSize: "0.78rem", fontWeight: 700, color: T.text }}>{fmtPayday(firstEligiblePayday)}</span>
                 </div>
               )}
@@ -2462,10 +2577,10 @@ export default function App() {
           {/* Disclaimer footer */}
           <div style={{ padding: "8px 4px" }}>
             <div style={{ fontSize: "0.64rem", color: T.textMuted, lineHeight: 1.55, fontFamily: T.font }}>
-              Pay schedule from the TDIndustries {PLAN_YEAR} weekly payroll calendar. Contribution amounts rounded to the nearest dollar. Rates rounded up to nearest whole %. Based on {PLAN_YEAR} IRS limits. For educational use only — not financial or tax advice.
+              {isNextYear ? `Pay schedule assumes weekly Friday paydays in ${Y.planYear}.` : `Pay schedule from the TDIndustries ${Y.planYear} weekly payroll calendar.`} Contribution amounts rounded to the nearest dollar. Rates rounded up to nearest whole %. Based on {Y.planYear} IRS limits. For educational use only — not financial or tax advice.
             </div>
             <div style={{ fontSize: "0.64rem", color: T.textMuted, fontFamily: T.font, marginTop: 3 }}>
-              Last updated: June 2026
+              Last updated: December 2026
             </div>
           </div>
         </div>
