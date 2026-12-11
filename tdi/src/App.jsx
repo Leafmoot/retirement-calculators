@@ -1,18 +1,52 @@
 import { useState, useRef, useEffect } from "react";
 
-// ── IRS & Plan Constants ───────────────────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════════════
+// ALL CONSTANTS LIVE HERE. Yearly updates should only touch this top section.
+//
+// WHEN THE IRS ANNOUNCES NEXT YEAR'S LIMITS (usually November):
+//   Update the Next-Year IRS Limits block only.
+//
+// ON JANUARY 1:
+//   1. Copy the Next-Year IRS Limits into the Current-Year IRS Limits.
+//   2. Update PLAN_YEAR.
+//   3. Update FICA_CATCHUP_THRESHOLD ($155,000 for 2027, tested on 2026 FICA wages).
+//   4. Replace the payroll calendar and holiday list with the new year's dates.
+//   5. Leave the Next-Year block as is until the IRS announces the following year.
+//   6. Update the "Last updated" line at the bottom of the page.
+// ══════════════════════════════════════════════════════════════════════════════
+
+// ── Current-Year IRS Limits (main calculator) ─────────────────────────────────
 const PLAN_YEAR = 2026;
 const LIMIT_402G         = 24500;
 const LIMIT_CATCHUP_50   = 8000;
 const LIMIT_CATCHUP_6063 = 11250;
 const LIMIT_415C         = 72000;
 
-// ── TDI 2026 Payroll Calendar ─────────────────────────────────────────────────
+// ── FICA Catch-Up Threshold ───────────────────────────────────────────────────
+// Prior-year FICA wages above this amount require catch-up contributions to be Roth.
+const FICA_CATCHUP_THRESHOLD = 150000;
+const FICA_THRESHOLD_DISPLAY = FICA_CATCHUP_THRESHOLD.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+
+// ── Next-Year IRS Limits (Next Year Projection only) ──────────────────────────
+const NEXT_PLAN_YEAR          = 2027;
+const NEXT_LIMIT_402G         = 25500;
+const NEXT_LIMIT_CATCHUP_50   = 8500;
+const NEXT_LIMIT_CATCHUP_6063 = 11750;
+
+// ── TDI Plan Rules (HCE only) ─────────────────────────────────────────────────
+const MAX_QUALIFIED_PCT = 10;
+const MAX_401K_PCT      = 10;
+const MAX_ESOP_PCT      = 10;
+const MAX_SSEP_PCT      = 10;
+const MAX_TOTAL_PCT     = 20;
+const PAY_PERIODS_PER_YEAR = 52; // weekly payroll
+
+// ── TDI Payroll Calendar (current plan year) ──────────────────────────────────
 // TDIndustries runs weekly payroll. Payday is every Friday.
 // Cutoff for deferral changes is market close (3:00 PM CT) each Friday.
 // Exception: when a Friday is a federal holiday, cutoff shifts to Thursday at 3:00 PM CT.
 // Update PLAN_YEAR above and replace this array each January.
-const TDI_PAYDAYS_2026 = [
+const TDI_PAYDAYS = [
   "2026-01-02", "2026-01-09", "2026-01-16", "2026-01-23", "2026-01-30",
   "2026-02-06", "2026-02-13", "2026-02-20", "2026-02-27",
   "2026-03-06", "2026-03-13", "2026-03-20", "2026-03-27",
@@ -71,11 +105,11 @@ function computeTDIPeriods() {
   const nowUtcMs = Date.now();
   const nowDate = new Date(nowUtcMs);
   const nowDateStr = `${nowDate.getUTCFullYear()}-${String(nowDate.getUTCMonth() + 1).padStart(2, "0")}-${String(nowDate.getUTCDate()).padStart(2, "0")}`;
-  const periodsTotal = TDI_PAYDAYS_2026.length;
+  const periodsTotal = TDI_PAYDAYS.length;
   let periodsCompleted = 0, nextPayday = null, nextPaydayStr = null, cutoffDate = null, cutoffPassed = false;
 
-  for (let i = 0; i < TDI_PAYDAYS_2026.length; i++) {
-    const pdStr = TDI_PAYDAYS_2026[i];
+  for (let i = 0; i < TDI_PAYDAYS.length; i++) {
+    const pdStr = TDI_PAYDAYS[i];
     if (pdStr <= nowDateStr) { periodsCompleted++; }
     else {
       nextPaydayStr = pdStr;
@@ -91,9 +125,9 @@ function computeTDIPeriods() {
   let firstEligibleCutoff = cutoffPassed ? null : cutoffDate;
 
   if (cutoffPassed && nextPayday) {
-    const nextIdx = TDI_PAYDAYS_2026.findIndex((s) => s === nextPaydayStr);
-    if (nextIdx >= 0 && nextIdx + 1 < TDI_PAYDAYS_2026.length) {
-      firstEligiblePaydayStr = TDI_PAYDAYS_2026[nextIdx + 1];
+    const nextIdx = TDI_PAYDAYS.findIndex((s) => s === nextPaydayStr);
+    if (nextIdx >= 0 && nextIdx + 1 < TDI_PAYDAYS.length) {
+      firstEligiblePaydayStr = TDI_PAYDAYS[nextIdx + 1];
       firstEligiblePayday = new Date(`${firstEligiblePaydayStr}T12:00:00Z`);
       firstEligibleCutoff = getTDICutoffForPayday(firstEligiblePayday);
     }
@@ -126,94 +160,171 @@ function fmtCutoff(date) {
   return <>{month} {ordinalSup(dayNum)} at 3 PM CT</>;
 }
 
-// ── FICA Catch-Up Threshold ───────────────────────────────────────────────────
-const FICA_CATCHUP_THRESHOLD = 150000;
-const FICA_THRESHOLD_DISPLAY = FICA_CATCHUP_THRESHOLD.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
-
-// ── TDI Plan Rules (HCE only) ─────────────────────────────────────────────────
-const MAX_QUALIFIED_PCT = 10;
-const MAX_401K_PCT      = 10;
-const MAX_ESOP_PCT      = 10;
-const MAX_SSEP_PCT      = 10;
-const MAX_TOTAL_PCT     = 20;
-
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function getCatchUp(age) {
   if (age >= 60 && age <= 63) return LIMIT_CATCHUP_6063;
   if (age >= 50) return LIMIT_CATCHUP_50;
   return 0;
 }
+function getNextCatchUp(age) {
+  if (age >= 60 && age <= 63) return NEXT_LIMIT_CATCHUP_6063;
+  if (age >= 50) return NEXT_LIMIT_CATCHUP_50;
+  return 0;
+}
 function ceilPct(val) { return Math.ceil(val); }
 
 // ── Next-year projection ──────────────────────────────────────────────────────
-// Projects rates and dollars to max out the 401(k)/ESOP plan over a full
-// 52-period year at the user's next age. Always recommends pre-tax unless
-// FICA requires Roth catch-up.
+// Projects whole-percent rates and per-paycheck dollars to max out the
+// 401(k)/ESOP plan over a full 52-period year at the user's next age, using
+// next year's IRS limits. Always recommends pre-tax unless Roth catch-up applies.
+//
+// Roth catch-up test: uses this year's FICA answer as a stand-in for next year.
+// Anyone becoming catch-up eligible next year is assumed to be above the FICA
+// threshold, since this calculator is for highly compensated employees.
+//
+// Plan caps: 401(k) elections max out at 10% and ESOP elections at 10%. When
+// the 401(k) alone cannot reach the limit, the rest is recommended to the ESOP.
+
 function computeNextYearProjection(totalComp, age, fica) {
+  if (!(totalComp > 0)) return null;
   const nextAge = age + 1;
-  const currCatchUp = getCatchUp(age);
-  const nextCatchUp = getCatchUp(nextAge);
-  const currMax = LIMIT_402G + currCatchUp;
-  const nextMax = LIMIT_402G + nextCatchUp;
-  const limitDiff = nextMax - currMax;
-  const limitChanged = limitDiff !== 0;
-  const limitDirection = limitDiff > 0 ? "increases" : "decreases";
-  const crossingCatchUpThreshold = currCatchUp === 0 && nextCatchUp > 0;
-  const ficaUnknown = crossingCatchUpThreshold && fica === null;
+  const nextCatchUp = getNextCatchUp(nextAge);
   const nextIs6063 = nextAge >= 60 && nextAge <= 63;
-  const nextCatchUpLabel = nextIs6063 ? "ages 60–63" : "age 50+";
-  const rothRequired = nextCatchUp > 0 && fica === true;
+  const nextMax = NEXT_LIMIT_402G + nextCatchUp;
+  const firstCatchUpYear = getCatchUp(age) === 0 && nextCatchUp > 0;
+  const rothRequired = nextCatchUp > 0 && (fica === true || firstCatchUpYear);
 
-  const fullPeriods = 52;
-  const perCheck = totalComp / fullPeriods;
-  if (perCheck <= 0) return null;
+  // Whole percent needed to cover a dollar amount (rounding guards against float noise)
+  const pctFor = (dollars) => ceilPct(Math.round((dollars / totalComp) * 100 * 1e6) / 1e6);
+  const dollarsAt = (pct) => (totalComp * pct) / 100;
 
-  if (rothRequired) {
-    // Split: pre-tax up to base limit, Roth for catch-up portion
-    const prePct = ceilPct(LIMIT_402G / fullPeriods / perCheck * 100);
-    const rothPct = ceilPct(nextCatchUp / fullPeriods / perCheck * 100);
-    return {
-      split: true, nextAge, nextMax, nextCatchUp, nextCatchUpLabel,
-      limitChanged, limitDirection, ficaUnknown,
-      prePct, rothPct,
-    };
-  } else {
-    const pct = ceilPct(nextMax / fullPeriods / perCheck * 100);
-    return {
-      split: false, nextAge, nextMax, nextCatchUp, nextCatchUpLabel,
-      limitChanged, limitDirection, ficaUnknown,
-      pct,
-    };
+  const preNeeded  = rothRequired ? NEXT_LIMIT_402G : nextMax;
+  const rothNeeded = rothRequired ? nextCatchUp : 0;
+
+  // Pre-tax: fill the 401(k) first, then the ESOP
+  const k401Pre = Math.min(pctFor(preNeeded), MAX_401K_PCT);
+  const preLeft = Math.max(preNeeded - dollarsAt(k401Pre), 0);
+  const esopPre = preLeft > 0 ? Math.min(pctFor(preLeft), MAX_ESOP_PCT) : 0;
+
+  // Roth catch-up placement:
+  //  - fits whole in the 401(k): 401(k) Roth
+  //  - partly fits in the 401(k) and fits whole in the ESOP: the user chooses
+  //    (split between 401(k) Roth and ESOP Roth, or all ESOP Roth), so the
+  //    row stays plan-neutral and both options are listed
+  //  - 401(k) is full: ESOP Roth
+  //  - otherwise: fill the 401(k), remainder to the ESOP
+  let k401Roth = 0;
+  let esopRoth = 0;
+  let rothChoice = null;
+  if (rothNeeded > 0) {
+    const room401k = MAX_401K_PCT - k401Pre;
+    const roomEsop = MAX_ESOP_PCT - esopPre;
+    const rothPct = pctFor(rothNeeded);
+    if (rothPct <= room401k) {
+      k401Roth = rothPct;
+    } else if (rothPct <= roomEsop) {
+      esopRoth = rothPct;
+      if (room401k > 0) {
+        const splitEsop = pctFor(Math.max(rothNeeded - dollarsAt(room401k), 0));
+        rothChoice = { total: rothPct, split401k: room401k, splitEsop };
+      }
+    } else {
+      k401Roth = room401k;
+      const rothLeft = Math.max(rothNeeded - dollarsAt(room401k), 0);
+      esopRoth = rothLeft > 0 ? Math.min(pctFor(rothLeft), roomEsop) : 0;
+    }
   }
+
+  const reachable =
+    Math.min(preNeeded, dollarsAt(k401Pre + esopPre)) +
+    Math.min(rothNeeded, dollarsAt(k401Roth + esopRoth));
+  const shortfall = Math.max(nextMax - reachable, 0);
+
+  const catchUpLabel = nextIs6063 ? "Ages 60\u201363" : "Age 50+";
+  const rows = (rothChoice
+    ? [
+        { label: "401(k) Pre-Tax", pct: k401Pre },
+        { label: "ESOP Pre-Tax", pct: esopPre },
+        { label: `Roth Catch-Up (${catchUpLabel})`, pct: rothChoice.total },
+      ]
+    : [
+        { label: "401(k) Pre-Tax", pct: k401Pre },
+        { label: `401(k) Roth Catch-Up (${catchUpLabel})`, pct: k401Roth },
+        { label: "ESOP Pre-Tax", pct: esopPre },
+        { label: `ESOP Roth Catch-Up (${catchUpLabel})`, pct: esopRoth },
+      ])
+    .filter((r) => r.pct > 0)
+    .map((r) => ({ ...r, perCheck: dollarsAt(r.pct) / PAY_PERIODS_PER_YEAR }));
+
+  return {
+    nextAge, nextMax, nextCatchUp, nextIs6063, rows, rothChoice, k401Pre,
+    // The "Why the ESOP" note covers ESOP amounts the user has no choice about
+    usesEsop: esopPre > 0 || (esopRoth > 0 && !rothChoice),
+    reachable, shortfall,
+  };
+}
+
+function ProjectionRow({ label, pct, perCheck }) {
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 52px 84px", alignItems: "baseline", padding: "4px 0", borderBottom: `1px solid ${T.border}` }}>
+      <span style={{ fontSize: "0.78rem", fontFamily: T.font, color: T.textSub, paddingLeft: 12, fontWeight: 600 }}>{label}</span>
+      <span style={{ fontSize: "0.84rem", fontFamily: T.font, fontWeight: 700, color: T.text, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{pct}%</span>
+      <span style={{ fontSize: "0.8rem", fontFamily: T.font, color: T.textSub, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fc(perCheck)}</span>
+    </div>
+  );
 }
 
 function ProjectionBlock({ totalComp, age, fica }) {
   const proj = computeNextYearProjection(totalComp, parseInt(age), fica);
   if (!proj) return null;
+
+  const limitBreakdown = proj.nextCatchUp > 0
+    ? ` (${fc(NEXT_LIMIT_402G)} base plus ${fc(proj.nextCatchUp)} ${proj.nextIs6063 ? "enhanced catch-up" : "catch-up"})`
+    : "";
+
+  let ageMessage = null;
+  if (proj.nextAge === 50) {
+    ageMessage = { color: T.green, text: "Your annual limit increases next year because you become eligible for catch-up contributions at age 50." };
+  } else if (proj.nextAge === 60) {
+    ageMessage = { color: T.green, text: "Your annual limit increases next year because the enhanced catch-up for ages 60–63 begins at age 60." };
+  } else if (proj.nextAge === 64) {
+    ageMessage = { color: T.amberText, text: "Your annual limit decreases next year because the enhanced catch-up for ages 60–63 ends after age 63." };
+  }
+
+  const noteStyle = { fontSize: "0.72rem", color: T.textSub, fontFamily: T.font, lineHeight: 1.5, marginTop: 8, paddingLeft: 12 };
+
   return (
     <>
-      <Divider label="Next Year's Recommended Rate" />
-      {proj.split ? (
-        <>
-          <SummaryLine label="Pre-tax rate" value={`${proj.prePct}%`} indent />
-          <SummaryLine label={`Roth catch-up rate (${proj.nextCatchUpLabel})`} value={`${proj.rothPct}%`} indent />
-        </>
-      ) : (
-        <SummaryLine label="Pre-tax rate" value={`${proj.pct}%`} indent bold />
-      )}
-      <div style={{ fontSize: "0.72rem", color: T.textSub, fontFamily: T.font, lineHeight: 1.5, marginTop: 8, paddingLeft: 12 }}>
-        Estimated rates to maximize the 401(k)/ESOP plan at age {proj.nextAge} over a full 52-period year, assuming current compensation and this year's IRS limits carry forward.
-        {proj.limitChanged && (
-          <span style={{ color: T.amber, fontWeight: 600 }}>
-            {" "}The annual limit {proj.limitDirection} to {fc(proj.nextMax)} at age {proj.nextAge}.
-          </span>
-        )}
-        {proj.ficaUnknown && (
-          <span style={{ color: T.amber, fontWeight: 600 }}>
-            {" "}You'll be catch-up eligible at age {proj.nextAge} — whether the catch-up must be Roth will depend on your {PLAN_YEAR} FICA wages.
-          </span>
+      <Divider label="Next Year Projection" />
+      {proj.rows.map((r) => (
+        <ProjectionRow key={r.label} label={r.label} pct={r.pct} perCheck={r.perCheck} />
+      ))}
+      <div style={noteStyle}>
+        Estimated rates at age {proj.nextAge} over a full {PAY_PERIODS_PER_YEAR}-period year, based on your current compensation and your {NEXT_PLAN_YEAR} IRS limit of {fc(proj.nextMax)}{limitBreakdown}. Dollar amounts are estimated per paycheck.
+        {ageMessage && (
+          <span style={{ color: ageMessage.color, fontWeight: 600 }}>{" "}{ageMessage.text}</span>
         )}
       </div>
+      {proj.rothChoice && (
+        <div style={noteStyle}>
+          <strong style={{ color: T.text }}>Choosing where the Roth catch-up goes:</strong> You need {proj.rothChoice.total}% in Roth catch-up contributions. 401(k) elections are limited to {MAX_401K_PCT}% of pay, and {proj.k401Pre}% is already going to 401(k) Pre-Tax, so the 401(k) only has room for {proj.rothChoice.split401k}% more. Either of these reaches your {NEXT_PLAN_YEAR} limit:
+          <div style={{ marginTop: 4, paddingLeft: 10 }}>
+            <div>{"\u2022"} {proj.rothChoice.split401k}% to 401(k) Roth and {proj.rothChoice.splitEsop}% to ESOP Roth</div>
+            <div>{"\u2022"} {proj.rothChoice.total}% to ESOP Roth</div>
+          </div>
+          <div style={{ marginTop: 4 }}>ESOP contributions count toward the same annual limit and are invested in TDIndustries company stock.</div>
+        </div>
+      )}
+      {proj.usesEsop && (
+        <div style={noteStyle}>
+          <strong style={{ color: T.text }}>Why the ESOP:</strong> 401(k) elections are limited to {MAX_401K_PCT}% of pay, which is not enough to reach your {NEXT_PLAN_YEAR} limit on its own, so the rest of the recommended rate goes to the ESOP. ESOP contributions count toward the same annual limit and are invested in TDIndustries company stock.
+        </div>
+      )}
+      {proj.shortfall >= 1 && (
+        <div style={{ ...noteStyle, color: T.amberText, fontWeight: 600 }}>
+          Even at the plan maximum of {MAX_401K_PCT + MAX_ESOP_PCT}% ({MAX_401K_PCT}% to the 401(k) and {MAX_ESOP_PCT}% to the ESOP), you would contribute an estimated {fc(proj.reachable)}, which is {fc(proj.shortfall)} below your {NEXT_PLAN_YEAR} limit.
+        </div>
+      )}
     </>
   );
 }
@@ -249,6 +360,7 @@ const T = {
 
   // TDI Amber/Gold — warnings, spillover
   amber: "#E8A020", amberLight: "#FFF8E6", amberBorder: "#F5CE80",
+  amberText: "#A05C00", // darker amber for readable text on light backgrounds
 
   // Available state — used in stat cards only
   green: "#1A7F4B", greenLight: "#EDFAF3", greenBorder: "#A8E6C4",
@@ -1336,11 +1448,11 @@ export default function App() {
         paychecksToLimit = Math.min(checksNeeded, periodsLeft);
         // Find the actual payday N checks forward from the first eligible paycheck
         if (firstEligiblePaydayStr) {
-          const startIdx = TDI_PAYDAYS_2026.indexOf(firstEligiblePaydayStr);
+          const startIdx = TDI_PAYDAYS.indexOf(firstEligiblePaydayStr);
           if (startIdx >= 0) {
             const targetIdx = startIdx + paychecksToLimit - 1;
-            if (targetIdx < TDI_PAYDAYS_2026.length) {
-              limitReachedPayday = new Date(`${TDI_PAYDAYS_2026[targetIdx]}T12:00:00Z`);
+            if (targetIdx < TDI_PAYDAYS.length) {
+              limitReachedPayday = new Date(`${TDI_PAYDAYS[targetIdx]}T12:00:00Z`);
             }
             // Roth catch-up limit date — computed independently from Roth room and Roth per-paycheck
             if (ficaRothRequired) {
@@ -1349,8 +1461,8 @@ export default function App() {
                 const rothRoom = Math.max(catchUp - ytdRothQual, 0);
                 const rothChecksNeeded = Math.min(Math.ceil(rothRoom / ppRoth), periodsLeft);
                 const rothTargetIdx = startIdx + rothChecksNeeded - 1;
-                if (rothTargetIdx < TDI_PAYDAYS_2026.length) {
-                  rothLimitReachedPayday = new Date(`${TDI_PAYDAYS_2026[rothTargetIdx]}T12:00:00Z`);
+                if (rothTargetIdx < TDI_PAYDAYS.length) {
+                  rothLimitReachedPayday = new Date(`${TDI_PAYDAYS[rothTargetIdx]}T12:00:00Z`);
                 }
               }
             }
@@ -1670,7 +1782,7 @@ export default function App() {
                 <FieldErr msg={errors.base} />
               </div>
               <div>
-                <Label tooltip="Your age as of December 31 of this plan year. Ages 50–59 and 64+ are eligible for an $8,000 catch-up contribution. Ages 60–63 are eligible for an $11,250 enhanced catch-up.">Age</Label>
+                <Label tooltip={`Your age as of December 31 of this plan year. Ages 50–59 and 64+ are eligible for a ${fc(LIMIT_CATCHUP_50)} catch-up contribution. Ages 60–63 are eligible for a ${fc(LIMIT_CATCHUP_6063)} enhanced catch-up.`}>Age</Label>
                 <Input value={age} onChange={(v) => { setAge(v); markDirty(); }} type="number" integersOnly err={errors.age} inputRef={ageRef} placeholder="e.g. 45" />
                 <FieldErr msg={errors.age} />
               </div>
