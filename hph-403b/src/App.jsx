@@ -1,25 +1,82 @@
 import { useState, useRef, useEffect } from "react";
 
-// ── IRS limits — update this object each year when new limits are announced ──
-const PLAN_YEAR = 2026;
-const LIMITS = { standard: 24500, catchUp50: 8000, catchUp6063: 11250 };
-// Next year's IRS limits — used only by the Next Year Projection.
-// When next year's limits are not yet announced, enter the current limits here.
-// Each January, move these numbers up into LIMITS above and update PLAN_YEAR.
-const NEXT_YEAR_LIMITS = {
-  standard: 25500,
-  catchUp50: 8500,
-  catchUp6063: 11750,
-  ficaThreshold: 155000,
+// ── IRS limits by plan year ──────────────────────────────────────────────────
+// Add next year's limits here as soon as the IRS announces them (usually Oct/Nov).
+// ficaThreshold: prior-year FICA wages above this amount require catch-up
+// contributions to be Roth. Verify annually.
+// If a year is missing, the most recent year listed is carried forward.
+const IRS_LIMITS = {
+  2026: {
+    standard: 24500,
+    catchUp50: 8000,
+    catchUp6063: 11250,
+    ficaThreshold: 150000,
+  },
+  2027: {
+    standard: 25500,
+    catchUp50: 8500,
+    catchUp6063: 11750,
+    ficaThreshold: 155000,
+  },
 };
-// FICA wage threshold above which catch-up contributions must be Roth (SECURE 2.0)
-// Verify annually — the IRS may adjust this threshold
-const FICA_CATCHUP_THRESHOLD = 150000;
-const FICA_THRESHOLD_DISPLAY = FICA_CATCHUP_THRESHOLD.toLocaleString("en-US", {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 0,
-});
+
+const HT_OFFSET_MIN = -10 * 60; // Hawaii Time = UTC-10
+
+// Calendar year in Hawaiʻi Time for a given moment
+function htYear(ms) {
+  return new Date(ms + HT_OFFSET_MIN * 60 * 1000).getUTCFullYear();
+}
+
+function limitsFor(year) {
+  if (IRS_LIMITS[year]) return IRS_LIMITS[year];
+  const years = Object.keys(IRS_LIMITS)
+    .map(Number)
+    .sort((a, b) => a - b);
+  const earlier = years.filter((y) => y <= year);
+  return IRS_LIMITS[earlier.length ? earlier[earlier.length - 1] : years[0]];
+}
+
+// Plan-year values. These are set from the current date (server time when
+// available) each time the calculator draws, so the tool moves to the new
+// plan year on its own at midnight HT on January 1.
+let PLAN_YEAR;
+let LIMITS;
+let NEXT_YEAR_LIMITS;
+let FICA_CATCHUP_THRESHOLD;
+let FICA_THRESHOLD_DISPLAY;
+
+function applyPlanYear(nowMs) {
+  PLAN_YEAR = htYear(nowMs);
+  LIMITS = limitsFor(PLAN_YEAR);
+  NEXT_YEAR_LIMITS = limitsFor(PLAN_YEAR + 1);
+  FICA_CATCHUP_THRESHOLD = LIMITS.ficaThreshold;
+  FICA_THRESHOLD_DISPLAY = FICA_CATCHUP_THRESHOLD.toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 0,
+  });
+}
+applyPlanYear(Date.now());
+
+// Hidden test switch: add ?testdate=2026-12-31 or ?testdate=2026-12-31T10:30
+// to the web address to run the calculator as if it were that date and time
+// in Hawaiʻi Time. Returns null when the switch is not in use.
+function readTestDate() {
+  try {
+    const raw = new URLSearchParams(window.location.search).get("testdate");
+    if (!raw) return null;
+    const iso = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+      ? `${raw}T00:00:00-10:00`
+      : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw)
+      ? `${raw}:00-10:00`
+      : null;
+    if (!iso) return null;
+    const ms = new Date(iso).getTime();
+    return isNaN(ms) ? null : ms;
+  } catch {
+    return null;
+  }
+}
 
 function getCatchUp(age, limits = LIMITS) {
   if (age >= 60 && age <= 63) return limits.catchUp6063;
@@ -65,43 +122,43 @@ const EMPTY_ERR = {
 };
 
 // ── HPH Pay Schedule ─────────────────────────────────────────────────────────
-// ── HPH 2026 Payday Schedule (hardcoded from official payroll calendar) ──────
-// Update this array each year with the official HPH payroll dates.
-const HPH_PAYDAYS_2026 = [
-  "2026-01-09",
-  "2026-01-23",
-  "2026-02-06",
-  "2026-02-20",
-  "2026-03-06",
-  "2026-03-20",
-  "2026-04-02",
-  "2026-04-17",
-  "2026-05-01",
-  "2026-05-15",
-  "2026-05-29",
-  "2026-06-12",
-  "2026-06-26",
-  "2026-07-10",
-  "2026-07-24",
-  "2026-08-07",
-  "2026-08-20",
-  "2026-09-04",
-  "2026-09-18",
-  "2026-10-02",
-  "2026-10-16",
-  "2026-10-30",
-  "2026-11-13",
-  "2026-11-27",
-  "2026-12-11",
-  "2026-12-24",
-];
+// Paydays by year, from the official HPH payroll calendars.
+// Add next year's dates as soon as HPH publishes the calendar (usually August).
+const HPH_PAYDAYS = {
+  2026: [
+    "2026-01-09", "2026-01-23", "2026-02-06", "2026-02-20",
+    "2026-03-06", "2026-03-20", "2026-04-02", "2026-04-17",
+    "2026-05-01", "2026-05-15", "2026-05-29", "2026-06-12",
+    "2026-06-26", "2026-07-10", "2026-07-24", "2026-08-07",
+    "2026-08-20", "2026-09-04", "2026-09-18", "2026-10-02",
+    "2026-10-16", "2026-10-30", "2026-11-13", "2026-11-27",
+    "2026-12-11", "2026-12-24",
+  ],
+  2027: [
+    "2027-01-08", "2027-01-22", "2027-02-05", "2027-02-19",
+    "2027-03-05", "2027-03-19", "2027-04-02", "2027-04-16",
+    "2027-04-30", "2027-05-14", "2027-05-28", "2027-06-11",
+    "2027-06-25", "2027-07-09", "2027-07-23", "2027-08-06",
+    "2027-08-20", "2027-09-03", "2027-09-17", "2027-10-01",
+    "2027-10-15", "2027-10-29", "2027-11-12", "2027-11-26",
+    "2027-12-10", "2027-12-23",
+  ],
+};
+
+// Every loaded payday across all years, in order
+const ALL_PAYDAYS = Object.keys(HPH_PAYDAYS)
+  .sort()
+  .flatMap((y) => HPH_PAYDAYS[y]);
 
 const CUTOFF_HOUR_HT = 10; // 10:00 AM HT
-const HT_OFFSET_MIN = -10 * 60; // Hawaii Time = UTC-10
+
+function paydayDate(pdStr) {
+  return new Date(`${pdStr}T00:00:00-10:00`);
+}
 
 // Given a payday Date, returns the cutoff: Thursday at 10:00 AM HT of the prior week.
 function getCutoffForPayday(payday) {
-  const pdDay = payday.getDay(); // 0=Sun, 4=Thu, 5=Fri, etc.
+  const pdDay = payday.getUTCDay(); // payday midnight HT is 10:00 UTC, same date
   // Days to subtract to reach Thursday of the week before payday's week:
   // (days since last Thursday) + 7 to push back a full week
   const daysSinceThursday = (pdDay + 3) % 7;
@@ -109,62 +166,63 @@ function getCutoffForPayday(payday) {
   const thursdayMidnightHT = new Date(
     payday.getTime() - daysBack * 24 * 60 * 60 * 1000
   );
-  // Set to 10:00 AM HT. Since payday was parsed with -10:00 offset, its midnight
-  // is already 10:00 UTC, so just add CUTOFF_HOUR_HT hours.
   return new Date(
     thursdayMidnightHT.getTime() + CUTOFF_HOUR_HT * 60 * 60 * 1000
   );
 }
 
-// Returns { periodsLeft, periodsTotal, periodsCompleted, nextPayday, cutoffPassed, cutoffDate }
-function computeHPHPeriods() {
-  const nowUtcMs = Date.now();
-  const htNow = new Date(nowUtcMs + HT_OFFSET_MIN * 60 * 1000);
-  const nowDateStr = `${htNow.getUTCFullYear()}-${String(
-    htNow.getUTCMonth() + 1
-  ).padStart(2, "0")}-${String(htNow.getUTCDate()).padStart(2, "0")}`;
+// Pay schedule for the plan year, looking ahead into next year's calendar
+// when no paydays are left this year.
+function computeHPHPeriods(nowMs) {
+  const htNow = new Date(nowMs + HT_OFFSET_MIN * 60 * 1000);
+  const year = htNow.getUTCFullYear();
+  const nowDateStr = `${year}-${String(htNow.getUTCMonth() + 1).padStart(
+    2,
+    "0"
+  )}-${String(htNow.getUTCDate()).padStart(2, "0")}`;
 
-  const periodsTotal = HPH_PAYDAYS_2026.length;
-  let periodsCompleted = 0;
+  const yearDays = HPH_PAYDAYS[year] || [];
+  const calendarLoaded = yearDays.length > 0;
+  const periodsTotal = yearDays.length;
+  const periodsCompleted = yearDays.filter((d) => d <= nowDateStr).length;
+
   let nextPayday = null;
   let cutoffDate = null;
   let cutoffPassed = false;
+  let firstEligiblePayday = null;
+  let firstEligibleCutoff = null;
+  let firstEligibleStr = null;
+  let nextInPlanYear = false;
 
-  for (let i = 0; i < HPH_PAYDAYS_2026.length; i++) {
-    const pdStr = HPH_PAYDAYS_2026[i];
-
-    if (pdStr <= nowDateStr) {
-      periodsCompleted++;
-    } else {
-      nextPayday = new Date(`${pdStr}T00:00:00-10:00`);
-      cutoffDate = getCutoffForPayday(nextPayday);
-      cutoffPassed = nowUtcMs > cutoffDate.getTime();
-      break;
-    }
-  }
-
-  // If cutoff has passed, find the next eligible payday (the one after nextPayday)
-  let firstEligiblePayday = cutoffPassed ? null : nextPayday;
-  let firstEligibleCutoff = cutoffPassed ? null : cutoffDate;
-
-  if (cutoffPassed) {
-    const nextIdx = HPH_PAYDAYS_2026.findIndex(
-      (pdStr) =>
-        new Date(`${pdStr}T00:00:00-10:00`).getTime() === nextPayday?.getTime()
-    );
-    if (nextIdx >= 0 && nextIdx + 1 < HPH_PAYDAYS_2026.length) {
-      firstEligiblePayday = new Date(
-        `${HPH_PAYDAYS_2026[nextIdx + 1]}T00:00:00-10:00`
-      );
+  const nextIdx = ALL_PAYDAYS.findIndex((d) => d > nowDateStr);
+  if (nextIdx >= 0) {
+    nextPayday = paydayDate(ALL_PAYDAYS[nextIdx]);
+    cutoffDate = getCutoffForPayday(nextPayday);
+    cutoffPassed = nowMs > cutoffDate.getTime();
+    nextInPlanYear = ALL_PAYDAYS[nextIdx].startsWith(String(year));
+    const eligIdx = cutoffPassed ? nextIdx + 1 : nextIdx;
+    if (eligIdx < ALL_PAYDAYS.length) {
+      firstEligibleStr = ALL_PAYDAYS[eligIdx];
+      firstEligiblePayday = paydayDate(firstEligibleStr);
       firstEligibleCutoff = getCutoffForPayday(firstEligiblePayday);
     }
   }
 
-  const actionablePeriodsLeft =
-    periodsTotal - periodsCompleted - (cutoffPassed ? 1 : 0);
+  const periodsLeft = Math.max(
+    periodsTotal -
+      periodsCompleted -
+      (cutoffPassed && nextInPlanYear ? 1 : 0),
+    0
+  );
+
+  // True when the first payday a change can reach is next year's first payday
+  const nextYearFirst = (HPH_PAYDAYS[year + 1] || [])[0];
+  const firstEligibleIsNextYearStart =
+    !!firstEligibleStr && firstEligibleStr === nextYearFirst;
 
   return {
-    periodsLeft: Math.max(actionablePeriodsLeft, 0),
+    calendarLoaded,
+    periodsLeft,
     periodsTotal,
     periodsCompleted,
     nextPayday,
@@ -172,6 +230,7 @@ function computeHPHPeriods() {
     cutoffPassed,
     firstEligiblePayday,
     firstEligibleCutoff,
+    firstEligibleIsNextYearStart,
   };
 }
 
@@ -740,33 +799,47 @@ function ordinalSup(n) {
   );
 }
 
-function fmtPayday(date) {
-  const d = date.toLocaleDateString("en-US", {
+// Month, day and year of a date in Hawaiʻi Time
+function htDateParts(date) {
+  const parts = {};
+  new Intl.DateTimeFormat("en-US", {
     timeZone: "Pacific/Honolulu",
     month: "short",
     day: "numeric",
-  });
-  // d is like "Apr 2" — split and reformat with superscript
-  const [month, day] = d.split(" ");
+    year: "numeric",
+  })
+    .formatToParts(date)
+    .forEach((p) => (parts[p.type] = p.value));
+  return {
+    month: parts.month,
+    day: parseInt(parts.day),
+    year: parseInt(parts.year),
+  };
+}
+
+// e.g. "Apr 2nd", with the year added when it is not the plan year
+function fmtPayday(date) {
+  const { month, day, year } = htDateParts(date);
   return (
     <>
-      {month} {ordinalSup(parseInt(day))}
+      {month} {ordinalSup(day)}
+      {year !== PLAN_YEAR ? `, ${year}` : ""}
     </>
   );
 }
 
 function fmtCutoff(date) {
-  const d = date.toLocaleDateString("en-US", {
+  return <>{fmtPayday(date)} at 10 AM HT</>;
+}
+
+// e.g. "January 22, 2027", for use inside sentences
+function fmtLongDate(date) {
+  return date.toLocaleDateString("en-US", {
     timeZone: "Pacific/Honolulu",
-    month: "short",
+    month: "long",
     day: "numeric",
+    year: "numeric",
   });
-  const [month, day] = d.split(" ");
-  return (
-    <>
-      {month} {ordinalSup(parseInt(day))} at 10 AM HT
-    </>
-  );
 }
 
 function EmptyResults({ isCalculating }) {
@@ -905,10 +978,11 @@ function EmptyResults({ isCalculating }) {
 
 // ── Next-year full-cycle projection ──────────────────────────────────────────
 // Uses the same IRS limits (carried forward), increments age by 1,
-// assumes a full 26-period year, and mirrors the user's current strategy.
+// uses next year's paycheck count from the HPH calendar (26 if not yet added),
+// and mirrors the user's current strategy.
 // ── Next-year full-cycle projection ──────────────────────────────────────────
 // Uses same IRS limits (carried forward), increments age by 1,
-// assumes a full 26-period year, mirrors current strategy.
+// uses next year's paycheck count from the HPH calendar, mirrors current strategy.
 // Always projects to IRS max regardless of custom goal.
 function computeNextYearProjection(salary, age, ficaOverride, strategy) {
   const nextAge = age + 1;
@@ -953,7 +1027,10 @@ function computeNextYearProjection(salary, age, ficaOverride, strategy) {
   // Roth required next year if catch-up eligible and FICA > $150k
   const nextRothRequired = nextCatchUpAmt > 0 && ficaOverride === true;
 
-  const fullPeriods = 26;
+  // Paychecks on next year's HPH calendar; 26 until that calendar is added
+  const nextYearDays = HPH_PAYDAYS[PLAN_YEAR + 1] || [];
+  const nextCalendarLoaded = nextYearDays.length > 0;
+  const fullPeriods = nextCalendarLoaded ? nextYearDays.length : 26;
   const perCheck = salary / fullPeriods;
   if (perCheck <= 0) return null;
 
@@ -970,6 +1047,8 @@ function computeNextYearProjection(salary, age, ficaOverride, strategy) {
       ageChange,
       carriedForward,
       ficaUnknown,
+      fullPeriods,
+      nextCalendarLoaded,
       prePct,
       rPct,
       totPct: prePct + rPct,
@@ -988,6 +1067,8 @@ function computeNextYearProjection(salary, age, ficaOverride, strategy) {
       ageChange,
       carriedForward,
       ficaUnknown,
+      fullPeriods,
+      nextCalendarLoaded,
       rothOnly: strategy === "roth-only",
       pct,
       dpc: (perCheck * pct) / 100,
@@ -1085,8 +1166,13 @@ function ProjectionBlock({ salary, age, fica, strategy }) {
           paddingLeft: 12,
         }}
       >
-        Estimated rates at age {proj.nextAge} over a full 26-period year, based
-        on your current salary and{" "}
+        Estimated rates at age {proj.nextAge} over{" "}
+        {proj.nextCalendarLoaded
+          ? `the ${proj.fullPeriods} paychecks on the ${PLAN_YEAR + 1} HPH payroll calendar`
+          : `an estimated ${proj.fullPeriods} paychecks until the ${
+              PLAN_YEAR + 1
+            } HPH payroll calendar is added`}
+        , based on your current salary and{" "}
         {proj.carriedForward
           ? `your ${PLAN_YEAR} IRS limit of ${limitText} carried forward until ${
               PLAN_YEAR + 1
@@ -1234,9 +1320,38 @@ export default function App() {
   const ytdRothRef = useRef(null);
   const customLimitRef = useRef(null);
 
-  // Compute HPH pay schedule on mount and cache
-  const hphSchedule = computeHPHPeriods();
+  // Current time: test date if the hidden switch is in use, otherwise the
+  // hosting server's clock, with the device clock as the backup.
+  const [testNowMs] = useState(() => readTestDate());
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+
+  useEffect(() => {
+    if (testNowMs !== null) return;
+    let cancelled = false;
+    const sentAt = Date.now();
+    fetch(window.location.href, { method: "HEAD", cache: "no-store" })
+      .then((res) => {
+        const serverMs = Date.parse(res.headers.get("date") || "");
+        if (cancelled || isNaN(serverMs)) return;
+        const receivedAt = Date.now();
+        // Server timestamp is whole seconds; split the round trip evenly
+        const midpoint = sentAt + (receivedAt - sentAt) / 2;
+        setServerOffsetMs(serverMs + 500 - midpoint);
+      })
+      .catch(() => {
+        // Keep the device clock
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [testNowMs]);
+
+  const nowMs = testNowMs !== null ? testNowMs : Date.now() + serverOffsetMs;
+  applyPlanYear(nowMs);
+
+  const hphSchedule = computeHPHPeriods(nowMs);
   const {
+    calendarLoaded,
     periodsLeft,
     periodsTotal,
     nextPayday,
@@ -1244,6 +1359,7 @@ export default function App() {
     cutoffPassed,
     firstEligiblePayday,
     firstEligibleCutoff,
+    firstEligibleIsNextYearStart,
   } = hphSchedule;
 
   function markDirty() {
@@ -1381,15 +1497,8 @@ export default function App() {
 
       const annualLimit = targetLimit;
       const periodsLeftCalc = periodsLeft; // from HPH schedule
-      const perCheck = w / periodsTotal;
-
-      if (periodsLeftCalc <= 0) {
-        setErrors({
-          ...EMPTY_ERR,
-          period: "No pay periods remaining. All periods have already passed.",
-        });
-        return;
-      }
+      // Fall back to 26 paychecks if this year's calendar is not loaded
+      const perCheck = w / (periodsTotal || 26);
 
       const totalYtdAll = yPre + yRoth;
 
@@ -1442,6 +1551,27 @@ export default function App() {
         }
       }
 
+      // No paychecks left this year: still report the year's status and
+      // next-year projection. Over-contribution and limit-reached results
+      // above and below take priority over this view.
+      if (periodsLeftCalc <= 0 && totalYtdAll < annualLimit) {
+        setResult({
+          noPeriods: true,
+          annualLimit,
+          yPre,
+          yRoth,
+          totalYtdAll,
+          rem: annualLimit - totalYtdAll,
+          catchUpAmt,
+          catchUpType,
+          fica,
+          strategy,
+          usingCustomLimit: useCustomLimit && customLimit,
+          maxAllowed,
+        });
+        return;
+      }
+
       if (rothRequired) {
         // Roth contributions fill catch-up first, then excess goes to base
         const rothToCatchUp = Math.min(yRoth, catchUpAmt);
@@ -1454,18 +1584,11 @@ export default function App() {
           const totalYtd = yPre + yRoth;
           totRem = Math.max(annualLimit - totalYtd, 0);
 
-          // For split display purposes, we still need to show stdRem and cuRem
-          // but they're constrained by the custom limit
-          const catchUpRemaining = Math.max(catchUpAmt - rothToCatchUp, 0);
-
-          // Distribute remaining amount proportionally or prioritize catch-up
-          if (totRem <= catchUpRemaining) {
-            cuRem = totRem;
-            stdRem = 0;
-          } else {
-            cuRem = catchUpRemaining;
-            stdRem = totRem - catchUpRemaining;
-          }
+          // Catch-up is only the amount above the base limit, so only that
+          // part must be Roth. Pre-tax fills first: total pre-tax for the
+          // year may reach the base limit, and the rest of the goal is Roth.
+          stdRem = Math.min(Math.max(LIMITS.standard - yPre, 0), totRem);
+          cuRem = totRem - stdRem;
         } else {
           // Without custom limit: use IRS maximums
           stdRem = Math.max(LIMITS.standard - yPre - rothToBase, 0);
@@ -1779,6 +1902,19 @@ export default function App() {
           Hawaiʻi Pacific Health 403(b) Savings Plan: Maximum Contribution
           Calculator
         </h1>
+        {testNowMs !== null && (
+          <span
+            style={{
+              marginLeft: "auto",
+              paddingLeft: 12,
+              flexShrink: 0,
+            }}
+          >
+            <Badge color={T.amberDark} bg={T.amberLight}>
+              Test date: {fmtLongDate(new Date(testNowMs))}
+            </Badge>
+          </span>
+        )}
       </div>
 
       {/* ── Body: responsive layout ── */}
@@ -1907,10 +2043,10 @@ export default function App() {
                 <Label
                   tooltip={
                     fica === true
-                      ? "Catch-up must be Roth since your FICA wages exceeded $150,000. Base contributions can still be any mix."
+                      ? `Catch-up must be Roth since your FICA wages were more than ${FICA_THRESHOLD_DISPLAY}. Base contributions can still be any mix.`
                       : fica === false
-                      ? "Your FICA wages were $150,000 or less. You have full flexibility for both base and catch-up contributions."
-                      : "If your FICA wages exceeded $150,000, catch-up must be Roth. Base contributions can always be any mix."
+                      ? `Your FICA wages were ${FICA_THRESHOLD_DISPLAY} or less. You have full flexibility for both base and catch-up contributions.`
+                      : `If your FICA wages were more than ${FICA_THRESHOLD_DISPLAY}, catch-up must be Roth. Base contributions can always be any mix.`
                   }
                 >
                   How do you want to contribute?
@@ -2392,7 +2528,9 @@ export default function App() {
                     whiteSpace: "nowrap",
                   }}
                 >
-                  Rates to Reach Your Limit
+                  {result && result.noPeriods && !isCalculating
+                    ? `${PLAN_YEAR} Contribution Summary`
+                    : "Rates to Reach Your Limit"}
                 </span>
                 <div style={{ flex: 1, height: 1, background: T.border }} />
               </div>
@@ -2537,6 +2675,103 @@ export default function App() {
                     age={age}
                     fica={result.fica}
                     strategy={strategy}
+                  />
+                </div>
+              ) : result.noPeriods ? (
+                <div>
+                  <div style={{ textAlign: "center", padding: "16px 0 12px" }}>
+                    <div
+                      style={{
+                        fontSize: "1.1rem",
+                        fontWeight: 800,
+                        color: T.text,
+                        letterSpacing: "-0.02em",
+                        marginBottom: 5,
+                      }}
+                    >
+                      {calendarLoaded
+                        ? `No Paychecks Remaining in ${PLAN_YEAR}`
+                        : "Payroll Calendar Not Available"}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: "0.8rem",
+                        color: T.textSub,
+                        lineHeight: 1.55,
+                      }}
+                    >
+                      {!calendarLoaded
+                        ? `The ${PLAN_YEAR} payroll calendar has not been added yet, so remaining paychecks cannot be counted.`
+                        : firstEligiblePayday && !firstEligibleIsNextYearStart
+                        ? `The final ${PLAN_YEAR} payroll deadline has passed. Any changes you make now will start with your ${fmtLongDate(
+                            firstEligiblePayday
+                          )} paycheck.`
+                        : `The final ${PLAN_YEAR} payroll deadline has passed. Any changes you make now will start with your first paycheck in ${
+                            PLAN_YEAR + 1
+                          }.`}
+                    </div>
+                  </div>
+                  <Divider label="Limit Summary" />
+                  <SummaryLine
+                    label={`${PLAN_YEAR} ${
+                      result.usingCustomLimit ? "Your Goal" : "Annual Limit"
+                    }`}
+                    value={fc(result.annualLimit)}
+                    bold
+                  />
+                  {result.usingCustomLimit && (
+                    <SummaryLine
+                      label="IRS Maximum for Your Age"
+                      value={fc(result.maxAllowed)}
+                      indent
+                      dimmed
+                    />
+                  )}
+                  {!result.usingCustomLimit && (
+                    <>
+                      <SummaryLine
+                        label="Base Limit"
+                        value={fc(LIMITS.standard)}
+                        indent
+                        dimmed
+                      />
+                      {result.catchUpAmt > 0 && (
+                        <SummaryLine
+                          label={`Catch-Up (${result.catchUpType})`}
+                          value={fc(result.catchUpAmt)}
+                          indent
+                          dimmed
+                        />
+                      )}
+                    </>
+                  )}
+                  <SummaryLine
+                    label="Pre-Tax Contributed (YTD)"
+                    value={fc(result.yPre)}
+                    dimmed={result.yPre === 0}
+                  />
+                  <SummaryLine
+                    label="Roth Contributed (YTD)"
+                    value={fc(result.yRoth)}
+                    dimmed={result.yRoth === 0}
+                  />
+                  <SummaryLine
+                    label="Total Contributed (YTD)"
+                    value={fc(result.totalYtdAll)}
+                    bold
+                  />
+                  <SummaryLine
+                    label={`Unused ${PLAN_YEAR} ${
+                      result.usingCustomLimit ? "Goal" : "Limit"
+                    }`}
+                    value={fc(result.rem)}
+                    bold
+                  />
+                  <ProjectionBlock
+                    salary={salary}
+                    age={age}
+                    fica={result.fica}
+                    strategy={result.strategy}
                   />
                 </div>
               ) : result.maxed ? (
@@ -2703,16 +2938,20 @@ export default function App() {
                         result.usingCustomLimit ? "Goal" : "Limit"
                       }`}
                       checksValue={`${result.preChecks}`}
+                      wide={result.cuRem === 0}
                     />
-                    <RateCard
-                      label="Roth Contribution"
-                      pctValue={`${result.rPct}%`}
-                      dollarValue={fc(ceilDollar(result.rDpc))}
-                      checksLabel={`Paychecks to ${
-                        result.usingCustomLimit ? "Goal" : "Limit"
-                      }`}
-                      checksValue={`${result.rChecks}`}
-                    />
+                    {/* No Roth card when none of the goal needs to be Roth */}
+                    {result.cuRem > 0 && (
+                      <RateCard
+                        label="Roth Contribution"
+                        pctValue={`${result.rPct}%`}
+                        dollarValue={fc(ceilDollar(result.rDpc))}
+                        checksLabel={`Paychecks to ${
+                          result.usingCustomLimit ? "Goal" : "Limit"
+                        }`}
+                        checksValue={`${result.rChecks}`}
+                      />
+                    )}
                   </div>
                   {/* Collapsible Details */}
                   <details
@@ -3272,7 +3511,7 @@ export default function App() {
                 }}
               >
                 <span style={{ fontSize: "0.78rem", color: T.textSub }}>
-                  Paychecks remaining
+                  Paychecks remaining in {PLAN_YEAR}
                 </span>
                 <span
                   style={{
@@ -3281,7 +3520,9 @@ export default function App() {
                     color: T.text,
                   }}
                 >
-                  {periodsLeft} of {periodsTotal}
+                  {calendarLoaded
+                    ? `${periodsLeft} of ${periodsTotal}`
+                    : "Calendar not available"}
                 </span>
               </div>
               {nextPayday && (
@@ -3374,8 +3615,7 @@ export default function App() {
               padding: "0 4px",
             }}
           >
-            Pay schedule calculated from the HPH {PLAN_YEAR} bi-weekly payroll
-            calendar. Rates rounded up to the nearest whole percent. Based on{" "}
+            Pay schedule calculated from the HPH bi-weekly payroll calendar. Rates rounded up to the nearest whole percent. Based on{" "}
             {PLAN_YEAR} IRS limits. The next year projection uses your current
             salary and the most recent IRS limits available. For educational
             use only. Not financial or tax advice. Consult your plan
