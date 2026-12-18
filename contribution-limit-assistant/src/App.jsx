@@ -2525,6 +2525,12 @@ export default function App() {
               </div>
             ) : result.noPeriods ? (
               <div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, margin: "0 0 8px" }}>
+                  <span style={{ fontSize: "0.68rem", fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: T.text, fontFamily: T.font, whiteSpace: "nowrap" }}>
+                    {PLAN_YEAR} Contribution Summary
+                  </span>
+                  <div style={{ flex: 1, height: 1, background: T.border }} />
+                </div>
                 <div style={{ textAlign: "center", padding: "16px 0 12px" }}>
                   <div
                     style={{
@@ -2635,6 +2641,12 @@ export default function App() {
               </div>
             ) : result.maxed ? (
               <div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, margin: "0 0 8px" }}>
+                  <span style={{ fontSize: "0.68rem", fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: T.text, fontFamily: T.font, whiteSpace: "nowrap" }}>
+                    {PLAN_YEAR} Contribution Summary
+                  </span>
+                  <div style={{ flex: 1, height: 1, background: T.border }} />
+                </div>
                 <div style={{ textAlign: "center", padding: "16px 0 12px" }}>
                   <div
                     style={{
