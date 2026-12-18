@@ -2481,10 +2481,15 @@ export default function App() {
                   }}
                 >
                   {result &&
-                  (result.noPeriods || result.overContrib || result.overGoal) &&
+                  (result.noPeriods ||
+                    result.overContrib ||
+                    result.overGoal ||
+                    result.maxed) &&
                   !isCalculating
                     ? `${PLAN_YEAR} Contribution Summary`
-                    : "Rates to Reach Your Limit"}
+                    : `Rates to Reach Your ${
+                        result && result.usingCustomLimit ? "Goal" : "Limit"
+                      }`}
                 </span>
                 <div style={{ flex: 1, height: 1, background: T.border }} />
               </div>
