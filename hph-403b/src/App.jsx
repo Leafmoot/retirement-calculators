@@ -573,36 +573,6 @@ function TogglePair({ options, value, onChange, err }) {
   );
 }
 
-function Divider({ label }) {
-  return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 10,
-        margin: "14px 0 10px",
-      }}
-    >
-      {label && (
-        <span
-          style={{
-            fontSize: "0.68rem",
-            fontWeight: 700,
-            letterSpacing: "0.08em",
-            textTransform: "uppercase",
-            color: T.textMuted,
-            fontFamily: T.font,
-            whiteSpace: "nowrap",
-          }}
-        >
-          {label}
-        </span>
-      )}
-      <div style={{ flex: 1, height: 1, background: T.border }} />
-    </div>
-  );
-}
-
 function SummaryLine({ label, value, color, bold, indent, dimmed }) {
   return (
     <div
@@ -984,9 +954,8 @@ function EmptyResults({ isCalculating }) {
 // Uses same IRS limits (carried forward), increments age by 1,
 // uses next year's paycheck count from the HPH calendar, mirrors current strategy.
 // Always projects to IRS max regardless of custom goal.
-function computeNextYearProjection(salary, age, ficaOverride, strategy) {
+function computeNextYearProjection(salary, age, strategy) {
   const nextAge = age + 1;
-  const currCatchUpAmt = getCatchUp(age);
   const nextCatchUpAmt = getCatchUp(nextAge, NEXT_YEAR_LIMITS);
   const nextMaxAllowed = NEXT_YEAR_LIMITS.standard + nextCatchUpAmt;
   const carriedForward =
@@ -1019,13 +988,11 @@ function computeNextYearProjection(salary, age, ficaOverride, strategy) {
     };
   }
 
-  // FICA: if user is currently pre-catch-up age (< 50), we don't have their
-  // FICA answer yet. Flag this so the projection can note the uncertainty.
-  const crossingCatchUpThreshold = currCatchUpAmt === 0 && nextCatchUpAmt > 0;
-  const ficaUnknown = crossingCatchUpThreshold && ficaOverride === null;
-
-  // Roth required next year if catch-up eligible and FICA > $150k
-  const nextRothRequired = nextCatchUpAmt > 0 && ficaOverride === true;
+  // Next year's Roth catch-up requirement depends on this year's FICA wages
+  // compared with next year's threshold. Current salary is used as the
+  // estimate of this year's FICA wages.
+  const nextRothRequired =
+    nextCatchUpAmt > 0 && salary > NEXT_YEAR_LIMITS.ficaThreshold;
 
   // Paychecks on next year's HPH calendar; 26 until that calendar is added
   const nextYearDays = HPH_PAYDAYS[PLAN_YEAR + 1] || [];
@@ -1046,7 +1013,7 @@ function computeNextYearProjection(salary, age, ficaOverride, strategy) {
       nextIs6063,
       ageChange,
       carriedForward,
-      ficaUnknown,
+      nextRothRequired,
       fullPeriods,
       nextCalendarLoaded,
       prePct,
@@ -1066,7 +1033,7 @@ function computeNextYearProjection(salary, age, ficaOverride, strategy) {
       nextIs6063,
       ageChange,
       carriedForward,
-      ficaUnknown,
+      nextRothRequired,
       fullPeriods,
       nextCalendarLoaded,
       rothOnly: strategy === "roth-only",
@@ -1101,14 +1068,21 @@ function ProjectionValue({ pct, dollars }) {
 }
 
 // ── Reusable next-year projection block for use inside details panels ─────────
-function ProjectionBlock({ salary, age, fica, strategy }) {
-  const proj = computeNextYearProjection(
-    parse(salary),
-    parseInt(age),
-    fica,
-    strategy
-  );
+function ProjectionBlock({ salary, age, strategy }) {
+  const proj = computeNextYearProjection(parse(salary), parseInt(age), strategy);
   if (!proj) return null;
+  // State which way the projection assumes next year's Roth catch-up test goes
+  const nextFicaDisplay = fc(NEXT_YEAR_LIMITS.ficaThreshold);
+  const ficaAssumption =
+    proj.nextCatchUpAmt > 0
+      ? proj.nextRothRequired
+        ? `Based on your current salary, this assumes your ${PLAN_YEAR} FICA wages will be more than ${nextFicaDisplay}, which would require your ${
+            PLAN_YEAR + 1
+          } catch-up contributions to be Roth.`
+        : `Based on your current salary, this assumes your ${PLAN_YEAR} FICA wages will be ${nextFicaDisplay} or less, so your ${
+            PLAN_YEAR + 1
+          } catch-up contributions can be pre-tax, Roth, or a mix.`
+      : null;
   // Total limit, with the base and catch-up shown separately when catch-up applies
   const limitText =
     fc(proj.nextMaxAllowed) +
@@ -1191,13 +1165,7 @@ function ProjectionBlock({ salary, age, fica, strategy }) {
             {proj.ageChange.reason}.
           </span>
         )}
-        {proj.ficaUnknown && (
-          <span style={{ color: T.amber, fontWeight: 600 }}>
-            {" "}
-            Note: you'll be catch-up eligible at {proj.nextAge}. Your Roth
-            requirement will depend on your prior-year FICA wages.
-          </span>
-        )}
+        {ficaAssumption && ` ${ficaAssumption}`}
       </div>
     </>
   );
@@ -1502,53 +1470,45 @@ export default function App() {
 
       const totalYtdAll = yPre + yRoth;
 
-      // Over-contribution check
-      if (rothRequired) {
-        const preOver = yPre > LIMITS.standard;
-        const combOver = totalYtdAll > annualLimit;
+      // Over-contribution check against IRS limits (not a personal goal).
+      // irsExcess: total contributions above the IRS maximum for their age.
+      // preExcess: pre-tax above the base limit when catch-up must be Roth.
+      const irsExcess = Math.max(totalYtdAll - maxAllowed, 0);
+      const preExcess = rothRequired ? Math.max(yPre - LIMITS.standard, 0) : 0;
+      if (irsExcess > 0 || preExcess > 0) {
+        setResult({
+          overContrib: true,
+          irsExcess,
+          preExcess,
+          annualLimit,
+          maxAllowed,
+          yPre,
+          yRoth,
+          totalYtdAll,
+          catchUpAmt,
+          catchUpType,
+          strategy,
+          usingCustomLimit: useCustomLimit && customLimit,
+        });
+        return;
+      }
 
-        if (preOver || combOver) {
-          const excess = preOver
-            ? yPre - LIMITS.standard
-            : totalYtdAll - annualLimit;
-          const detail = preOver
-            ? `Your pre-tax contributions (${fc(yPre)}) exceed the ${fc(
-                LIMITS.standard
-              )} base limit.`
-            : null;
-
-          setResult({
-            overContrib: true,
-            annualLimit,
-            yPre,
-            yRoth,
-            totalYtdAll,
-            excess,
-            catchUpAmt,
-            catchUpType,
-            detail,
-            usingCustomLimit: useCustomLimit && customLimit,
-            maxAllowed,
-          });
-          return;
-        }
-      } else {
-        if (totalYtdAll > annualLimit) {
-          setResult({
-            overContrib: true,
-            annualLimit,
-            yPre,
-            yRoth,
-            totalYtdAll,
-            excess: totalYtdAll - annualLimit,
-            catchUpAmt,
-            catchUpType,
-            detail: null,
-            usingCustomLimit: useCustomLimit && customLimit,
-            maxAllowed,
-          });
-          return;
-        }
+      // Over a personal goal but still within IRS limits: no action needed
+      if (useCustomLimit && customLimit && totalYtdAll > annualLimit) {
+        setResult({
+          overGoal: true,
+          goalExcess: totalYtdAll - annualLimit,
+          annualLimit,
+          maxAllowed,
+          yPre,
+          yRoth,
+          totalYtdAll,
+          catchUpAmt,
+          catchUpType,
+          strategy,
+          usingCustomLimit: true,
+        });
+        return;
       }
 
       // No paychecks left this year: still report the year's status and
@@ -2407,14 +2367,6 @@ export default function App() {
               overflow: "hidden",
             }}
           >
-            {result && result.overContrib && !isDirty && (
-              <div style={{ padding: "8px 16px 0" }}>
-                <Badge color={T.red} bg={T.redLight}>
-                  Over-Contribution
-                </Badge>
-              </div>
-            )}
-
             <div
               style={{
                 overflowY: isMobile || !result ? "hidden" : "auto",
@@ -2528,7 +2480,9 @@ export default function App() {
                     whiteSpace: "nowrap",
                   }}
                 >
-                  {result && result.noPeriods && !isCalculating
+                  {result &&
+                  (result.noPeriods || result.overContrib || result.overGoal) &&
+                  !isCalculating
                     ? `${PLAN_YEAR} Contribution Summary`
                     : "Rates to Reach Your Limit"}
                 </span>
@@ -2542,285 +2496,43 @@ export default function App() {
                   <div
                     style={{
                       background: T.redLight,
-                      border: `1px solid ${T.red}44`,
+                      border: `1px solid ${T.red + "44"}`,
                       borderRadius: T.radius,
-                      padding: "14px",
-                      marginBottom: 12,
-                      textAlign: "center",
+                      padding: "14px 16px",
+                      fontFamily: T.font,
+                      color: "#7f1d1d",
                     }}
                   >
-                    <div style={{ fontSize: "1.6rem", marginBottom: 6 }}>
-                      ⚠️
-                    </div>
                     <div
                       style={{
                         fontSize: "1rem",
                         fontWeight: 800,
-                        color: T.red,
                         letterSpacing: "-0.02em",
-                        marginBottom: 5,
-                        fontFamily: T.font,
+                        marginBottom: 6,
                       }}
                     >
-                      Possible Over-Contribution
+                      Over the IRS Limit
                     </div>
-                    <div
-                      style={{
-                        fontSize: "0.8rem",
-                        color: "#7f1d1d",
-                        lineHeight: 1.6,
-                        fontFamily: T.font,
-                      }}
-                    >
-                      Your combined YTD contributions of{" "}
-                      <strong>{fc(result.totalYtdAll)}</strong> appear to exceed
-                      your {PLAN_YEAR}{" "}
-                      {result.usingCustomLimit ? "goal" : "annual limit"} of{" "}
-                      <strong>{fc(result.annualLimit)}</strong> by{" "}
-                      <strong>{fc(result.excess)}</strong>.
-                      {result.detail && (
-                        <>
-                          <br />
-                          <br />
-                          {result.detail}
-                        </>
-                      )}
-                    </div>
+                    <p style={{ margin: "0 0 6px", fontSize: "0.8rem", lineHeight: 1.6 }}>
+                      {result.irsExcess > 0 &&
+                        `Your contributions are ${fc(result.irsExcess)} over your ${PLAN_YEAR} limit of ${fc(result.maxAllowed)}.`}
+                    </p>
+                    <p style={{ margin: "0 0 6px", fontSize: "0.8rem", lineHeight: 1.6 }}>
+                      {result.preExcess > 0 &&
+                        `Your pre-tax contributions are ${fc(result.preExcess)} over your ${fc(LIMITS.standard)} pre-tax limit. This limit applies because your ${PLAN_YEAR - 1} FICA wages were more than ${FICA_THRESHOLD_DISPLAY}.`}
+                    </p>
+                    <p style={{ margin: 0, fontSize: "0.8rem", lineHeight: 1.6, fontWeight: 600 }}>
+                      {result.irsExcess > 0 && result.preExcess === 0
+                        ? `Contact your plan administrator as soon as possible to have the extra ${fc(result.irsExcess)} refunded. If it isn't refunded by April 15, ${PLAN_YEAR + 1}, you'll pay tax on that same ${fc(result.irsExcess)} twice.`
+                        : result.preExcess > 0 && result.irsExcess === 0
+                        ? `Contact your plan administrator to have the extra ${fc(result.preExcess)} moved from pre-tax to Roth.`
+                        : `Contact your plan administrator as soon as possible to correct this. If the amount over your ${PLAN_YEAR} limit isn't refunded by April 15, ${PLAN_YEAR + 1}, you'll pay tax on it twice.`}
+                    </p>
                   </div>
-                  {result.usingCustomLimit && (
-                    <NoteBox color="#1E40AF" bg="#F0F9FF" border="#BFDBFE">
-                      <strong>Custom goal in use:</strong> You've set a custom
-                      contribution goal of {fc(result.annualLimit)}. The IRS
-                      maximum for your age is {fc(result.maxAllowed)}.
-                    </NoteBox>
-                  )}
-                  <div
-                    style={{
-                      background: "#FFF7ED",
-                      border: "1px solid #FDBA74",
-                      borderRadius: T.radius,
-                      padding: "10px 12px",
-                      fontSize: "0.78rem",
-                      color: "#7c2d12",
-                      lineHeight: 1.6,
-                      fontFamily: T.font,
-                      marginTop: 12,
-                    }}
-                  >
-                    <strong>Action required:</strong> Over-contributions must be
-                    corrected by your tax filing deadline to avoid a 6% IRS
-                    excise tax penalty. Contact your plan administrator as soon
-                    as possible to request a return of excess contributions.
-                  </div>
-                  <Divider label="Limit Summary" />
-                  <SummaryLine
-                    label={`${PLAN_YEAR} ${
-                      result.usingCustomLimit ? "Your Goal" : "Annual Limit"
-                    }`}
-                    value={fc(result.annualLimit)}
-                    bold
-                  />
-                  {result.usingCustomLimit && (
-                    <SummaryLine
-                      label="IRS Maximum for Your Age"
-                      value={fc(result.maxAllowed)}
-                      indent
-                      dimmed
-                    />
-                  )}
-                  {!result.usingCustomLimit && (
-                    <>
-                      <SummaryLine
-                        label="Base Limit"
-                        value={fc(LIMITS.standard)}
-                        indent
-                        dimmed
-                      />
-                      {result.catchUpAmt > 0 && (
-                        <SummaryLine
-                          label={`Catch-Up (${result.catchUpType})`}
-                          value={fc(result.catchUpAmt)}
-                          indent
-                          dimmed
-                        />
-                      )}
-                    </>
-                  )}
-                  <SummaryLine
-                    label="Pre-Tax Contributed (YTD)"
-                    value={fc(result.yPre)}
-                    bold={false}
-                    dimmed={result.yPre === 0}
-                  />
-                  <SummaryLine
-                    label="Roth Contributed (YTD)"
-                    value={fc(result.yRoth)}
-                    bold={false}
-                    dimmed={result.yRoth === 0}
-                  />
-                  <SummaryLine
-                    label="Total Contributed (YTD)"
-                    value={fc(result.totalYtdAll)}
-                    bold
-                    color={T.red}
-                  />
-                  <SummaryLine
-                    label="Excess Amount"
-                    value={fc(result.excess)}
-                    bold
-                    color={T.red}
-                  />
-                  <ProjectionBlock
-                    salary={salary}
-                    age={age}
-                    fica={result.fica}
-                    strategy={strategy}
-                  />
-                </div>
-              ) : result.noPeriods ? (
-                <div>
-                  <div style={{ textAlign: "center", padding: "16px 0 12px" }}>
-                    <div
-                      style={{
-                        fontSize: "1.1rem",
-                        fontWeight: 800,
-                        color: T.text,
-                        letterSpacing: "-0.02em",
-                        marginBottom: 5,
-                      }}
-                    >
-                      {calendarLoaded
-                        ? `No Paychecks Remaining in ${PLAN_YEAR}`
-                        : "Payroll Calendar Not Available"}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: "0.8rem",
-                        color: T.textSub,
-                        lineHeight: 1.55,
-                      }}
-                    >
-                      {!calendarLoaded
-                        ? `The ${PLAN_YEAR} payroll calendar has not been added yet, so remaining paychecks cannot be counted.`
-                        : firstEligiblePayday && !firstEligibleIsNextYearStart
-                        ? `The final ${PLAN_YEAR} payroll deadline has passed. Any changes you make now will start with your ${fmtLongDate(
-                            firstEligiblePayday
-                          )} paycheck.`
-                        : `The final ${PLAN_YEAR} payroll deadline has passed. Any changes you make now will start with your first paycheck in ${
-                            PLAN_YEAR + 1
-                          }.`}
-                    </div>
-                  </div>
-                  <Divider label="Limit Summary" />
-                  <SummaryLine
-                    label={`${PLAN_YEAR} ${
-                      result.usingCustomLimit ? "Your Goal" : "Annual Limit"
-                    }`}
-                    value={fc(result.annualLimit)}
-                    bold
-                  />
-                  {result.usingCustomLimit && (
-                    <SummaryLine
-                      label="IRS Maximum for Your Age"
-                      value={fc(result.maxAllowed)}
-                      indent
-                      dimmed
-                    />
-                  )}
-                  {!result.usingCustomLimit && (
-                    <>
-                      <SummaryLine
-                        label="Base Limit"
-                        value={fc(LIMITS.standard)}
-                        indent
-                        dimmed
-                      />
-                      {result.catchUpAmt > 0 && (
-                        <SummaryLine
-                          label={`Catch-Up (${result.catchUpType})`}
-                          value={fc(result.catchUpAmt)}
-                          indent
-                          dimmed
-                        />
-                      )}
-                    </>
-                  )}
-                  <SummaryLine
-                    label="Pre-Tax Contributed (YTD)"
-                    value={fc(result.yPre)}
-                    dimmed={result.yPre === 0}
-                  />
-                  <SummaryLine
-                    label="Roth Contributed (YTD)"
-                    value={fc(result.yRoth)}
-                    dimmed={result.yRoth === 0}
-                  />
-                  <SummaryLine
-                    label="Total Contributed (YTD)"
-                    value={fc(result.totalYtdAll)}
-                    bold
-                  />
-                  <SummaryLine
-                    label={`Unused ${PLAN_YEAR} ${
-                      result.usingCustomLimit ? "Goal" : "Limit"
-                    }`}
-                    value={fc(result.rem)}
-                    bold
-                  />
-                  <ProjectionBlock
-                    salary={salary}
-                    age={age}
-                    fica={result.fica}
-                    strategy={result.strategy}
-                  />
-                </div>
-              ) : result.maxed ? (
-                <div>
-                  <div style={{ textAlign: "center", padding: "16px 0 12px" }}>
-                    <div
-                      style={{
-                        fontSize: "1.1rem",
-                        fontWeight: 800,
-                        color: T.text,
-                        letterSpacing: "-0.02em",
-                        marginBottom: 5,
-                      }}
-                    >
-                      {result.usingCustomLimit
-                        ? "Goal Reached"
-                        : "Limit Reached"}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: "0.8rem",
-                        color: T.textSub,
-                        lineHeight: 1.55,
-                      }}
-                    >
-                      Your YTD contributions of{" "}
-                      <strong>{fc(result.yPre + result.yRoth)}</strong> have
-                      reached your {PLAN_YEAR}{" "}
-                      {result.usingCustomLimit ? "goal" : "limit"} of{" "}
-                      <strong>{fc(result.annualLimit)}</strong>.
-                    </div>
-                  </div>
-                  <Divider label="Limit Summary" />
-                  <SummaryLine
-                    label={
-                      result.usingCustomLimit ? "Your Goal" : "Annual Limit"
-                    }
-                    value={fc(result.annualLimit)}
-                    bold
-                  />
-                  <SummaryLine
-                    label="Total Contributed"
-                    value={fc(result.yPre + result.yRoth)}
-                    bold
-                  />
-                  <SummaryLine label="Remaining" value={fc(0)} bold />
 
-                  {/* Collapsible Details */}
+                  {/* Collapsible Details, open by default */}
                   <details
+                    open
                     style={{
                       background: "#EBF8F7",
                       border: `1px solid #59BDB7`,
@@ -2863,15 +2575,390 @@ export default function App() {
                       </svg>
                     </summary>
                     <div style={{ padding: "0 14px 14px" }}>
-                      {result.usingCustomLimit && (
+                      {/* Section: Annual Limit */}
+                      <div
+                        style={{
+                          fontSize: "0.68rem",
+                          fontWeight: 700,
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                          color: T.textSub,
+                          fontFamily: T.font,
+                          marginTop: 16,
+                          marginBottom: 4,
+                          paddingBottom: 4,
+                          borderBottom: `1px solid ${T.border}`,
+                        }}
+                      >
+                        Annual Limit
+                      </div>
+                      <SummaryLine
+                        label="Base Limit"
+                        value={fc(LIMITS.standard)}
+                        indent
+                        dimmed
+                      />
+                      {result.catchUpAmt > 0 && (
+                        <SummaryLine
+                          label={`Catch-Up (${result.catchUpType})`}
+                          value={fc(result.catchUpAmt)}
+                          indent
+                          dimmed
+                        />
+                      )}
+                      <SummaryLine
+                        label="Total Limit"
+                        value={fc(result.maxAllowed)}
+                        indent
+                        bold
+                      />
+                      {/* Section: Year-to-Date Contributions */}
+                      <div
+                        style={{
+                          fontSize: "0.68rem",
+                          fontWeight: 700,
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                          color: T.textSub,
+                          fontFamily: T.font,
+                          marginTop: 16,
+                          marginBottom: 4,
+                          paddingBottom: 4,
+                          borderBottom: `1px solid ${T.border}`,
+                        }}
+                      >
+                        Year-to-Date Contributions
+                      </div>
+                      <SummaryLine
+                        label="Pre-Tax"
+                        value={fc(result.yPre)}
+                        indent
+                        dimmed={result.yPre === 0}
+                      />
+                      <SummaryLine
+                        label="Roth"
+                        value={fc(result.yRoth)}
+                        indent
+                        dimmed={result.yRoth === 0}
+                      />
+                      <SummaryLine
+                        label="Total Contributed"
+                        value={fc(result.totalYtdAll)}
+                        indent
+                        bold
+                      />
+                      {/* Section: Amount Over Limit */}
+                      <div
+                        style={{
+                          fontSize: "0.68rem",
+                          fontWeight: 700,
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                          color: T.textSub,
+                          fontFamily: T.font,
+                          marginTop: 16,
+                          marginBottom: 4,
+                          paddingBottom: 4,
+                          borderBottom: `1px solid ${T.border}`,
+                        }}
+                      >
+                        Amount Over Limit
+                      </div>
+                      {result.irsExcess > 0 && (
+                        <SummaryLine
+                          label="Over Annual Limit"
+                          value={fc(result.irsExcess)}
+                          indent
+                          bold
+                        />
+                      )}
+                      {result.preExcess > 0 && (
+                        <SummaryLine
+                          label="Over Pre-Tax Limit"
+                          value={fc(result.preExcess)}
+                          indent
+                          bold
+                        />
+                      )}
+                      <ProjectionBlock
+                        salary={salary}
+                        age={age}
+                        strategy={result.strategy}
+                      />
+                    </div>
+                  </details>
+                </div>
+              ) : result.overGoal ? (
+                <div>
+                  <div
+                    style={{
+                      background: T.infoLight,
+                      border: `1px solid ${T.infoBorder}`,
+                      borderRadius: T.radius,
+                      padding: "14px 16px",
+                      fontFamily: T.font,
+                      color: T.info,
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: "1rem",
+                        fontWeight: 800,
+                        letterSpacing: "-0.02em",
+                        marginBottom: 6,
+                      }}
+                    >
+                      Goal Exceeded
+                    </div>
+                    <p style={{ margin: 0, fontSize: "0.8rem", lineHeight: 1.6 }}>
+                      {`You've contributed ${fc(result.goalExcess)} more than your ${fc(result.annualLimit)} goal. You're still under your ${PLAN_YEAR} IRS limit of ${fc(result.maxAllowed)}, so no action is needed.`}
+                    </p>
+                  </div>
+
+                  {/* Collapsible Details, open by default */}
+                  <details
+                    open
+                    style={{
+                      background: "#EBF8F7",
+                      border: `1px solid #59BDB7`,
+                      borderRadius: "8px",
+                      overflow: "hidden",
+                      marginTop: 12,
+                    }}
+                  >
+                    <summary
+                      style={{
+                        cursor: "pointer",
+                        fontSize: "0.8rem",
+                        fontWeight: 700,
+                        color: T.text,
+                        fontFamily: T.font,
+                        padding: "10px 16px",
+                        userSelect: "none",
+                        listStyle: "none",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                      }}
+                    >
+                      <span>Calculation Breakdown</span>
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 14 14"
+                        fill="none"
+                        style={{ transition: "transform 0.2s" }}
+                        className="details-arrow"
+                      >
+                        <path
+                          d="M3 5l4 4 4-4"
+                          stroke={T.textSub}
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </summary>
+                    <div style={{ padding: "0 14px 14px" }}>
+                      {/* Section: Annual Limit */}
+                      <div
+                        style={{
+                          fontSize: "0.68rem",
+                          fontWeight: 700,
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                          color: T.textSub,
+                          fontFamily: T.font,
+                          marginTop: 16,
+                          marginBottom: 4,
+                          paddingBottom: 4,
+                          borderBottom: `1px solid ${T.border}`,
+                        }}
+                      >
+                        Annual Limit
+                      </div>
+                      <SummaryLine
+                        label="IRS Maximum for Your Age"
+                        value={fc(result.maxAllowed)}
+                        indent
+                        dimmed
+                      />
+                      <SummaryLine
+                        label="Your Goal"
+                        value={fc(result.annualLimit)}
+                        indent
+                        bold
+                      />
+                      {/* Section: Year-to-Date Contributions */}
+                      <div
+                        style={{
+                          fontSize: "0.68rem",
+                          fontWeight: 700,
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                          color: T.textSub,
+                          fontFamily: T.font,
+                          marginTop: 16,
+                          marginBottom: 4,
+                          paddingBottom: 4,
+                          borderBottom: `1px solid ${T.border}`,
+                        }}
+                      >
+                        Year-to-Date Contributions
+                      </div>
+                      <SummaryLine
+                        label="Pre-Tax"
+                        value={fc(result.yPre)}
+                        indent
+                        dimmed={result.yPre === 0}
+                      />
+                      <SummaryLine
+                        label="Roth"
+                        value={fc(result.yRoth)}
+                        indent
+                        dimmed={result.yRoth === 0}
+                      />
+                      <SummaryLine
+                        label="Total Contributed"
+                        value={fc(result.totalYtdAll)}
+                        indent
+                        bold
+                      />
+                      {/* Section: Amount Over Goal */}
+                      <div
+                        style={{
+                          fontSize: "0.68rem",
+                          fontWeight: 700,
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                          color: T.textSub,
+                          fontFamily: T.font,
+                          marginTop: 16,
+                          marginBottom: 4,
+                          paddingBottom: 4,
+                          borderBottom: `1px solid ${T.border}`,
+                        }}
+                      >
+                        Amount Over Goal
+                      </div>
+                      <SummaryLine
+                        label="Over Your Goal"
+                        value={fc(result.goalExcess)}
+                        indent
+                        bold
+                      />
+                      <ProjectionBlock
+                        salary={salary}
+                        age={age}
+                        strategy={result.strategy}
+                      />
+                    </div>
+                  </details>
+                </div>
+              ) : result.noPeriods ? (
+                <div>
+                  <div style={{ textAlign: "center", padding: "16px 0 12px" }}>
+                    <div
+                      style={{
+                        fontSize: "1.1rem",
+                        fontWeight: 800,
+                        color: T.text,
+                        letterSpacing: "-0.02em",
+                        marginBottom: 5,
+                      }}
+                    >
+                      {calendarLoaded
+                        ? `No Paychecks Remaining in ${PLAN_YEAR}`
+                        : "Payroll Calendar Not Available"}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: "0.8rem",
+                        color: T.textSub,
+                        lineHeight: 1.55,
+                      }}
+                    >
+                      {!calendarLoaded
+                        ? `The ${PLAN_YEAR} payroll calendar has not been added yet, so remaining paychecks cannot be counted.`
+                        : firstEligiblePayday && !firstEligibleIsNextYearStart
+                        ? `The final ${PLAN_YEAR} payroll deadline has passed. Any changes you make now will start with your ${fmtLongDate(
+                            firstEligiblePayday
+                          )} paycheck.`
+                        : `The final ${PLAN_YEAR} payroll deadline has passed. Any changes you make now will start with your first paycheck in ${
+                            PLAN_YEAR + 1
+                          }.`}
+                    </div>
+                  </div>
+                  {/* Collapsible Details, open by default */}
+                  <details
+                    open
+                    style={{
+                      background: "#EBF8F7",
+                      border: `1px solid #59BDB7`,
+                      borderRadius: "8px",
+                      overflow: "hidden",
+                      marginTop: 12,
+                    }}
+                  >
+                    <summary
+                      style={{
+                        cursor: "pointer",
+                        fontSize: "0.8rem",
+                        fontWeight: 700,
+                        color: T.text,
+                        fontFamily: T.font,
+                        padding: "10px 16px",
+                        userSelect: "none",
+                        listStyle: "none",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                      }}
+                    >
+                      <span>Calculation Breakdown</span>
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 14 14"
+                        fill="none"
+                        style={{ transition: "transform 0.2s" }}
+                        className="details-arrow"
+                      >
+                        <path
+                          d="M3 5l4 4 4-4"
+                          stroke={T.textSub}
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </summary>
+                    <div style={{ padding: "0 14px 14px" }}>
+                      {/* Section: Annual Limit */}
+                      <div
+                        style={{
+                          fontSize: "0.68rem",
+                          fontWeight: 700,
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                          color: T.textSub,
+                          fontFamily: T.font,
+                          marginTop: 16,
+                          marginBottom: 4,
+                          paddingBottom: 4,
+                          borderBottom: `1px solid ${T.border}`,
+                        }}
+                      >
+                        Annual Limit
+                      </div>
+                      {result.usingCustomLimit ? (
                         <SummaryLine
                           label="IRS Maximum for Your Age"
                           value={fc(result.maxAllowed)}
                           indent
                           dimmed
                         />
-                      )}
-                      {!result.usingCustomLimit && (
+                      ) : (
                         <>
                           <SummaryLine
                             label="Base Limit"
@@ -2890,21 +2977,263 @@ export default function App() {
                         </>
                       )}
                       <SummaryLine
-                        label="Pre-Tax (YTD)"
+                        label={result.usingCustomLimit ? "Your Goal" : "Total Limit"}
+                        value={fc(result.annualLimit)}
+                        indent
+                        bold
+                      />
+                      {/* Section: Year-to-Date Contributions */}
+                      <div
+                        style={{
+                          fontSize: "0.68rem",
+                          fontWeight: 700,
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                          color: T.textSub,
+                          fontFamily: T.font,
+                          marginTop: 16,
+                          marginBottom: 4,
+                          paddingBottom: 4,
+                          borderBottom: `1px solid ${T.border}`,
+                        }}
+                      >
+                        Year-to-Date Contributions
+                      </div>
+                      <SummaryLine
+                        label="Pre-Tax"
                         value={fc(result.yPre)}
                         indent
-                        dimmed
+                        dimmed={result.yPre === 0}
                       />
                       <SummaryLine
-                        label="Roth (YTD)"
+                        label="Roth"
                         value={fc(result.yRoth)}
                         indent
-                        dimmed
+                        dimmed={result.yRoth === 0}
+                      />
+                      <SummaryLine
+                        label="Total Contributed"
+                        value={fc(result.totalYtdAll)}
+                        indent
+                        bold
+                      />
+                      {/* Section: Remaining Capacity */}
+                      <div
+                        style={{
+                          fontSize: "0.68rem",
+                          fontWeight: 700,
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                          color: T.textSub,
+                          fontFamily: T.font,
+                          marginTop: 16,
+                          marginBottom: 4,
+                          paddingBottom: 4,
+                          borderBottom: `1px solid ${T.border}`,
+                        }}
+                      >
+                        Remaining Capacity
+                      </div>
+                      <SummaryLine
+                        label={`Unused ${PLAN_YEAR} ${
+                          result.usingCustomLimit ? "Goal" : "Limit"
+                        }`}
+                        value={fc(result.rem)}
+                        indent
+                        bold
                       />
                       <ProjectionBlock
                         salary={salary}
                         age={age}
-                        fica={result.fica}
+                        strategy={result.strategy}
+                      />
+                    </div>
+                  </details>
+                </div>
+              ) : result.maxed ? (
+                <div>
+                  <div style={{ textAlign: "center", padding: "16px 0 12px" }}>
+                    <div
+                      style={{
+                        fontSize: "1.1rem",
+                        fontWeight: 800,
+                        color: T.text,
+                        letterSpacing: "-0.02em",
+                        marginBottom: 5,
+                      }}
+                    >
+                      {result.usingCustomLimit
+                        ? "Goal Reached"
+                        : "Limit Reached"}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: "0.8rem",
+                        color: T.textSub,
+                        lineHeight: 1.55,
+                      }}
+                    >
+                      Your year-to-date contributions of{" "}
+                      <strong>{fc(result.yPre + result.yRoth)}</strong> have
+                      reached your {PLAN_YEAR}{" "}
+                      {result.usingCustomLimit ? "goal" : "limit"} of{" "}
+                      <strong>{fc(result.annualLimit)}</strong>.
+                    </div>
+                  </div>
+                  {/* Collapsible Details */}
+                  <details
+                    open
+                    style={{
+                      background: "#EBF8F7",
+                      border: `1px solid #59BDB7`,
+                      borderRadius: "8px",
+                      overflow: "hidden",
+                      marginTop: 12,
+                    }}
+                  >
+                    <summary
+                      style={{
+                        cursor: "pointer",
+                        fontSize: "0.8rem",
+                        fontWeight: 700,
+                        color: T.text,
+                        fontFamily: T.font,
+                        padding: "10px 16px",
+                        userSelect: "none",
+                        listStyle: "none",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                      }}
+                    >
+                      <span>Calculation Breakdown</span>
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 14 14"
+                        fill="none"
+                        style={{ transition: "transform 0.2s" }}
+                        className="details-arrow"
+                      >
+                        <path
+                          d="M3 5l4 4 4-4"
+                          stroke={T.textSub}
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </summary>
+                    <div style={{ padding: "0 14px 14px" }}>
+                      {/* Section: Annual Limit */}
+                      <div
+                        style={{
+                          fontSize: "0.68rem",
+                          fontWeight: 700,
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                          color: T.textSub,
+                          fontFamily: T.font,
+                          marginTop: 16,
+                          marginBottom: 4,
+                          paddingBottom: 4,
+                          borderBottom: `1px solid ${T.border}`,
+                        }}
+                      >
+                        Annual Limit
+                      </div>
+                      {result.usingCustomLimit ? (
+                        <SummaryLine
+                          label="IRS Maximum for Your Age"
+                          value={fc(result.maxAllowed)}
+                          indent
+                          dimmed
+                        />
+                      ) : (
+                        <>
+                          <SummaryLine
+                            label="Base Limit"
+                            value={fc(LIMITS.standard)}
+                            indent
+                            dimmed
+                          />
+                          {result.catchUpAmt > 0 && (
+                            <SummaryLine
+                              label={`Catch-Up (${result.catchUpType})`}
+                              value={fc(result.catchUpAmt)}
+                              indent
+                              dimmed
+                            />
+                          )}
+                        </>
+                      )}
+                      <SummaryLine
+                        label={result.usingCustomLimit ? "Your Goal" : "Total Limit"}
+                        value={fc(result.annualLimit)}
+                        indent
+                        bold
+                      />
+                      {/* Section: Year-to-Date Contributions */}
+                      <div
+                        style={{
+                          fontSize: "0.68rem",
+                          fontWeight: 700,
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                          color: T.textSub,
+                          fontFamily: T.font,
+                          marginTop: 16,
+                          marginBottom: 4,
+                          paddingBottom: 4,
+                          borderBottom: `1px solid ${T.border}`,
+                        }}
+                      >
+                        Year-to-Date Contributions
+                      </div>
+                      <SummaryLine
+                        label="Pre-Tax"
+                        value={fc(result.yPre)}
+                        indent
+                        dimmed={result.yPre === 0}
+                      />
+                      <SummaryLine
+                        label="Roth"
+                        value={fc(result.yRoth)}
+                        indent
+                        dimmed={result.yRoth === 0}
+                      />
+                      <SummaryLine
+                        label="Total Contributed"
+                        value={fc(result.yPre + result.yRoth)}
+                        indent
+                        bold
+                      />
+                      {/* Section: Remaining Capacity */}
+                      <div
+                        style={{
+                          fontSize: "0.68rem",
+                          fontWeight: 700,
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                          color: T.textSub,
+                          fontFamily: T.font,
+                          marginTop: 16,
+                          marginBottom: 4,
+                          paddingBottom: 4,
+                          borderBottom: `1px solid ${T.border}`,
+                        }}
+                      >
+                        Remaining Capacity
+                      </div>
+                      <SummaryLine
+                        label="Total Remaining"
+                        value={fc(0)}
+                        indent
+                        bold
+                      />
+                      <ProjectionBlock
+                        salary={salary}
+                        age={age}
                         strategy={result.strategy}
                       />
                     </div>
@@ -3159,8 +3488,7 @@ export default function App() {
                       <ProjectionBlock
                         salary={salary}
                         age={age}
-                        fica={result.fica}
-                        strategy={result.strategy}
+                            strategy={result.strategy}
                       />
                     </div>
                   </details>
@@ -3393,8 +3721,7 @@ export default function App() {
                       <ProjectionBlock
                         salary={salary}
                         age={age}
-                        fica={result.fica}
-                        strategy={result.strategy}
+                            strategy={result.strategy}
                       />
                     </div>
                   </details>
