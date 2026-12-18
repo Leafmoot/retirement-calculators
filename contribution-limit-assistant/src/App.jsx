@@ -1,25 +1,77 @@
 import { useState, useRef, useEffect } from "react";
 
-// ── IRS limits — update this object each year when new limits are announced ──
-const PLAN_YEAR = 2026;
-const LIMITS = { standard: 24500, catchUp50: 8000, catchUp6063: 11250 };
-// Next year's IRS limits — used only by the Next Year Projection.
-// When next year's limits are not yet announced, enter the current limits here.
-// Each January, move these numbers up into LIMITS above and update PLAN_YEAR.
-const NEXT_YEAR_LIMITS = {
-  standard: 25500,
-  catchUp50: 8500,
-  catchUp6063: 11750,
-  ficaThreshold: 155000,
+// ── IRS limits by plan year ──────────────────────────────────────────────────
+// Add next year's limits here as soon as the IRS announces them (usually Oct/Nov).
+// ficaThreshold: prior-year FICA wages above this amount require catch-up
+// contributions to be Roth. Verify annually.
+// If a year is missing, the most recent year listed is carried forward.
+const IRS_LIMITS = {
+  2026: {
+    standard: 24500,
+    catchUp50: 8000,
+    catchUp6063: 11250,
+    ficaThreshold: 150000,
+  },
+  2027: {
+    standard: 25500,
+    catchUp50: 8500,
+    catchUp6063: 11750,
+    ficaThreshold: 155000,
+  },
 };
-// FICA wage threshold above which catch-up contributions must be Roth (SECURE 2.0)
-// Verify annually — the IRS may adjust this threshold
-const FICA_CATCHUP_THRESHOLD = 150000;
-const FICA_THRESHOLD_DISPLAY = FICA_CATCHUP_THRESHOLD.toLocaleString("en-US", {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 0,
-});
+
+function limitsFor(year) {
+  if (IRS_LIMITS[year]) return IRS_LIMITS[year];
+  const years = Object.keys(IRS_LIMITS)
+    .map(Number)
+    .sort((a, b) => a - b);
+  const earlier = years.filter((y) => y <= year);
+  return IRS_LIMITS[earlier.length ? earlier[earlier.length - 1] : years[0]];
+}
+
+// Plan-year values. These are set from the current date (server time when
+// available) each time the calculator draws, so the tool moves to the new
+// plan year on its own at midnight on January 1 in the user's time zone.
+let PLAN_YEAR;
+let LIMITS;
+let NEXT_YEAR_LIMITS;
+let FICA_CATCHUP_THRESHOLD;
+let FICA_THRESHOLD_DISPLAY;
+
+function applyPlanYear(nowMs) {
+  PLAN_YEAR = new Date(nowMs).getFullYear();
+  LIMITS = limitsFor(PLAN_YEAR);
+  NEXT_YEAR_LIMITS = limitsFor(PLAN_YEAR + 1);
+  FICA_CATCHUP_THRESHOLD = LIMITS.ficaThreshold;
+  FICA_THRESHOLD_DISPLAY = FICA_CATCHUP_THRESHOLD.toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 0,
+  });
+}
+applyPlanYear(Date.now());
+
+// Hidden test switch: add ?testdate=2026-12-31 or ?testdate=2026-12-31T10:30
+// to the web address to run the calculator as if it were that date and time
+// in the user's time zone. Returns null when the switch is not in use.
+function readTestDate() {
+  try {
+    const raw = new URLSearchParams(window.location.search).get("testdate");
+    if (!raw) return null;
+    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?$/);
+    if (!m) return null;
+    const d = new Date(
+      Number(m[1]),
+      Number(m[2]) - 1,
+      Number(m[3]),
+      Number(m[4] || 0),
+      Number(m[5] || 0)
+    );
+    return isNaN(d.getTime()) ? null : d.getTime();
+  } catch {
+    return null;
+  }
+}
 
 function getCatchUp(age, limits = LIMITS) {
   if (age >= 60 && age <= 63) return limits.catchUp6063;
@@ -859,7 +911,7 @@ function EmptyResults({ isCalculating }) {
           >
             Enter your salary and current contributions to see exactly what
             percentage (or dollar amount) you need to contribute each paycheck
-            to reach your 2026 IRS maximum.
+            to reach your {PLAN_YEAR} IRS maximum.
           </div>
         )}
       </div>
@@ -868,9 +920,8 @@ function EmptyResults({ isCalculating }) {
 }
 
 // ── Next-year full-cycle projection ──────────────────────────────────────────
-function computeNextYearProjection(salary, age, ficaOverride, strategy, periods) {
+function computeNextYearProjection(salary, age, strategy, periods) {
   const nextAge = age + 1;
-  const currCatchUpAmt = getCatchUp(age);
   const nextCatchUpAmt = getCatchUp(nextAge, NEXT_YEAR_LIMITS);
   const nextMaxAllowed = NEXT_YEAR_LIMITS.standard + nextCatchUpAmt;
   const carriedForward =
@@ -901,9 +952,11 @@ function computeNextYearProjection(salary, age, ficaOverride, strategy, periods)
       reason: "the enhanced catch-up for ages 60–63 ends after age 63",
     };
   }
-  const crossingCatchUpThreshold = currCatchUpAmt === 0 && nextCatchUpAmt > 0;
-  const ficaUnknown = crossingCatchUpThreshold && ficaOverride === null;
-  const nextRothRequired = nextCatchUpAmt > 0 && ficaOverride === true;
+  // Next year's Roth catch-up requirement depends on this year's FICA wages
+  // compared with next year's threshold. Current salary is used as the
+  // estimate of this year's FICA wages.
+  const nextRothRequired =
+    nextCatchUpAmt > 0 && salary > NEXT_YEAR_LIMITS.ficaThreshold;
   const fullPeriods = periods;
   const perCheck = salary / fullPeriods;
   if (perCheck <= 0) return null;
@@ -913,7 +966,7 @@ function computeNextYearProjection(salary, age, ficaOverride, strategy, periods)
     return {
       split: true,
       nextAge, nextMaxAllowed, nextCatchUpAmt, nextCatchUpType, nextIs6063,
-      ageChange, ficaUnknown, carriedForward,
+      ageChange, carriedForward, nextRothRequired,
       prePct, rPct, totPct: prePct + rPct,
       preDpc: (perCheck * prePct) / 100,
       rDpc: (perCheck * rPct) / 100,
@@ -923,7 +976,7 @@ function computeNextYearProjection(salary, age, ficaOverride, strategy, periods)
     return {
       split: false,
       nextAge, nextMaxAllowed, nextCatchUpAmt, nextCatchUpType, nextIs6063,
-      ageChange, ficaUnknown, carriedForward,
+      ageChange, carriedForward, nextRothRequired,
       rothOnly: strategy === "roth-only",
       pct, dpc: (perCheck * pct) / 100,
     };
@@ -953,10 +1006,22 @@ function ProjectionValue({ pct, dollars }) {
   );
 }
 
-function ProjectionBlock({ salary, age, fica, strategy, periods }) {
-  const proj = computeNextYearProjection(parse(salary), parseInt(age), fica, strategy, parseInt(periods));
+function ProjectionBlock({ salary, age, strategy, periods }) {
+  const proj = computeNextYearProjection(parse(salary), parseInt(age), strategy, parseInt(periods));
   if (!proj) return null;
   // Total limit, with the base and catch-up shown separately when catch-up applies
+  // State which way the projection assumes next year's Roth catch-up test goes
+  const nextFicaDisplay = fc(NEXT_YEAR_LIMITS.ficaThreshold);
+  const ficaAssumption =
+    proj.nextCatchUpAmt > 0
+      ? proj.nextRothRequired
+        ? `Based on your current salary, this assumes your ${PLAN_YEAR} FICA wages will be more than ${nextFicaDisplay}, which would require your ${
+            PLAN_YEAR + 1
+          } catch-up contributions to be Roth.`
+        : `Based on your current salary, this assumes your ${PLAN_YEAR} FICA wages will be ${nextFicaDisplay} or less, so your ${
+            PLAN_YEAR + 1
+          } catch-up contributions can be pre-tax, Roth, or a mix.`
+      : null;
   const limitText =
     fc(proj.nextMaxAllowed) +
     (proj.nextCatchUpAmt > 0
@@ -980,7 +1045,7 @@ function ProjectionBlock({ salary, age, fica, strategy, periods }) {
         />
       )}
       <div style={{ fontSize: "0.72rem", color: T.textSub, fontFamily: T.font, lineHeight: 1.5, marginTop: 8, paddingLeft: 12 }}>
-        Estimated rates at age {proj.nextAge} over a full {parseInt(periods)}-period year, based on your current salary and{" "}
+        Estimated rates at age {proj.nextAge}, assuming the same {parseInt(periods)} paychecks in {PLAN_YEAR + 1}, based on your current salary and{" "}
         {proj.carriedForward
           ? `your ${PLAN_YEAR} IRS limit of ${limitText} carried forward until ${PLAN_YEAR + 1} limits are announced`
           : `your ${PLAN_YEAR + 1} IRS limit of ${limitText}`}
@@ -990,11 +1055,7 @@ function ProjectionBlock({ salary, age, fica, strategy, periods }) {
             {" "}Your annual limit {proj.ageChange.direction} next year because {proj.ageChange.reason}.
           </span>
         )}
-        {proj.ficaUnknown && (
-          <span style={{ color: T.amber, fontWeight: 600 }}>
-            {" "}Note: you'll be catch-up eligible at {proj.nextAge}. Your Roth requirement will depend on your prior-year FICA wages.
-          </span>
-        )}
+        {ficaAssumption && ` ${ficaAssumption}`}
       </div>
     </>
   );
@@ -1144,12 +1205,41 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  // Current time: test date if the hidden switch is in use, otherwise the
+  // hosting server's clock, with the device clock as the backup.
+  const [testNowMs] = useState(() => readTestDate());
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+
+  useEffect(() => {
+    if (testNowMs !== null) return;
+    let cancelled = false;
+    const sentAt = Date.now();
+    fetch(window.location.href, { method: "HEAD", cache: "no-store" })
+      .then((res) => {
+        const serverMs = Date.parse(res.headers.get("date") || "");
+        if (cancelled || isNaN(serverMs)) return;
+        const receivedAt = Date.now();
+        // Server timestamp is whole seconds; split the round trip evenly
+        const midpoint = sentAt + (receivedAt - sentAt) / 2;
+        setServerOffsetMs(serverMs + 500 - midpoint);
+      })
+      .catch(() => {
+        // Keep the device clock
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [testNowMs]);
+
+  const nowMs = testNowMs !== null ? testNowMs : Date.now() + serverOffsetMs;
+  applyPlanYear(nowMs);
+
   const parsedAge = parseInt(age);
   const catchUpAge = parsedAge >= 50;
 
   // Dynamic pay period estimate — used in both the tip and the error message
   const ppInt = parseInt(payPeriods);
-  const _now = new Date();
+  const _now = new Date(nowMs);
   const _dayOfYear =
     Math.floor((_now - new Date(_now.getFullYear(), 0, 1)) / 86400000) + 1;
   const estimatedPeriodsCompleted = Math.max(
@@ -1190,10 +1280,8 @@ export default function App() {
       errs.age = "Enter a valid age (18–100).";
       bad = true;
     }
-    if (curPeriod === "" || isNaN(cp) || cp < 0 || cp >= pp) {
-      errs.period = `Enter a number from 0 to ${
-        pp - 1
-      }. Based on today's date, you've likely completed ~${estimatedPeriodsCompleted} pay period${
+    if (curPeriod === "" || isNaN(cp) || cp < 0 || cp > pp) {
+      errs.period = `Enter a number from 0 to ${pp}. Based on today's date, you've likely completed ~${estimatedPeriodsCompleted} pay period${
         estimatedPeriodsCompleted !== 1 ? "s" : ""
       }.`;
       bad = true;
@@ -1313,14 +1401,6 @@ export default function App() {
       const periodsLeft = pp - cp;
       const perCheck = w / pp;
 
-      if (periodsLeft <= 0) {
-        setErrors({
-          ...EMPTY_ERR,
-          period: "No pay periods remaining. All periods have already passed.",
-        });
-        return;
-      }
-
       const totalYtdAll = yPre + yRoth;
 
       // Over-contribution check
@@ -1348,6 +1428,7 @@ export default function App() {
             catchUpAmt,
             catchUpType,
             detail,
+            strategy,
             usingCustomLimit: useCustomLimit && customLimit,
             maxAllowed,
           });
@@ -1365,11 +1446,33 @@ export default function App() {
             catchUpAmt,
             catchUpType,
             detail: null,
+            strategy,
             usingCustomLimit: useCustomLimit && customLimit,
             maxAllowed,
           });
           return;
         }
+      }
+
+      // No paychecks left this year: still report the year's status and
+      // next-year projection. Over-contribution and limit-reached results
+      // take priority over this view.
+      if (periodsLeft <= 0 && totalYtdAll < annualLimit) {
+        setResult({
+          noPeriods: true,
+          annualLimit,
+          yPre,
+          yRoth,
+          totalYtdAll,
+          rem: annualLimit - totalYtdAll,
+          catchUpAmt,
+          catchUpType,
+          fica,
+          strategy,
+          usingCustomLimit: useCustomLimit && customLimit,
+          maxAllowed,
+        });
+        return;
       }
 
       if (rothRequired) {
@@ -1384,22 +1487,11 @@ export default function App() {
           const totalYtd = yPre + yRoth;
           totRem = Math.max(annualLimit - totalYtd, 0);
 
-          // For split display purposes, we still need to show stdRem and cuRem
-          // but they're constrained by the custom limit
-          const catchUpRemaining = Math.max(catchUpAmt - rothToCatchUp, 0);
-          const baseRemaining = Math.max(
-            LIMITS.standard - yPre - rothToBase,
-            0
-          );
-
-          // Distribute remaining amount proportionally or prioritize catch-up
-          if (totRem <= catchUpRemaining) {
-            cuRem = totRem;
-            stdRem = 0;
-          } else {
-            cuRem = catchUpRemaining;
-            stdRem = totRem - catchUpRemaining;
-          }
+          // Catch-up is only the amount above the base limit, so only that
+          // part must be Roth. Pre-tax fills first: total pre-tax for the
+          // year may reach the base limit, and the rest of the goal is Roth.
+          stdRem = Math.min(Math.max(LIMITS.standard - yPre, 0), totRem);
+          cuRem = totRem - stdRem;
         } else {
           // Without custom limit: use IRS maximums
           stdRem = Math.max(LIMITS.standard - yPre - rothToBase, 0);
@@ -1746,6 +1838,18 @@ export default function App() {
         >
           Maximum Contribution Calculator
         </h1>
+        {testNowMs !== null && (
+          <span style={{ marginLeft: "auto", paddingLeft: 12, flexShrink: 0 }}>
+            <Badge color={T.amberDark} bg={T.amberLight}>
+              Test date:{" "}
+              {new Date(testNowMs).toLocaleDateString("en-US", {
+                month: "long",
+                day: "numeric",
+                year: "numeric",
+              })}
+            </Badge>
+          </span>
+        )}
       </div>
 
       {/* ── Body: responsive layout ── */}
@@ -1909,7 +2013,7 @@ export default function App() {
                   placeholder=""
                   type="number"
                   min={0}
-                  max={parseInt(payPeriods) - 1}
+                  max={parseInt(payPeriods)}
                   err={errors.period}
                   inputRef={periodRef}
                   integersOnly={true}
@@ -1958,10 +2062,10 @@ export default function App() {
                 <Label
                   tooltip={
                     fica === true
-                      ? "Catch-up must be Roth since your FICA wages exceeded $150,000. Base contributions can still be any mix."
+                      ? `Catch-up must be Roth since your FICA wages were more than ${FICA_THRESHOLD_DISPLAY}. Base contributions can still be any mix.`
                       : fica === false
-                      ? "Your FICA wages were $150,000 or less. You have full flexibility for both base and catch-up contributions."
-                      : "If your FICA wages exceeded $150,000, catch-up must be Roth. Base contributions can always be any mix."
+                      ? `Your FICA wages were ${FICA_THRESHOLD_DISPLAY} or less. You have full flexibility for both base and catch-up contributions.`
+                      : `If your FICA wages were more than ${FICA_THRESHOLD_DISPLAY}, catch-up must be Roth. Base contributions can always be any mix.`
                   }
                 >
                   How do you want to contribute?
@@ -2284,7 +2388,7 @@ export default function App() {
                       fontFamily: T.font,
                     }}
                   >
-                    Your combined YTD contributions of{" "}
+                    Your combined year-to-date contributions of{" "}
                     <strong>{fc(result.totalYtdAll)}</strong> appear to exceed
                     your {PLAN_YEAR}{" "}
                     {result.usingCustomLimit ? "goal" : "annual limit"} of{" "}
@@ -2382,6 +2486,117 @@ export default function App() {
                   bold
                   color={T.red}
                 />
+                <ProjectionBlock salary={salary} age={age} strategy={result.strategy} periods={payPeriods} />
+              </div>
+            ) : result.noPeriods ? (
+              <div>
+                <div style={{ textAlign: "center", padding: "16px 0 12px" }}>
+                  <div
+                    style={{
+                      fontSize: "1.1rem",
+                      fontWeight: 800,
+                      color: T.text,
+                      letterSpacing: "-0.02em",
+                      marginBottom: 5,
+                    }}
+                  >
+                    No Paychecks Remaining in {PLAN_YEAR}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: "0.8rem",
+                      color: T.textSub,
+                      lineHeight: 1.55,
+                    }}
+                  >
+                    All of your {PLAN_YEAR} paychecks have been completed. Any
+                    changes you make now will apply to your {PLAN_YEAR + 1}{" "}
+                    paychecks.
+                  </div>
+                </div>
+                {/* Collapsible Details, open by default */}
+                <details
+                  open
+                  style={{
+                    background: T.surfaceAlt,
+                    border: `1px solid ${T.border}`,
+                    borderRadius: "8px",
+                    overflow: "hidden",
+                    marginTop: 8,
+                  }}
+                >
+                  <summary
+                    style={{
+                      cursor: "pointer",
+                      fontSize: "0.8rem",
+                      fontWeight: 700,
+                      color: T.text,
+                      fontFamily: T.font,
+                      padding: "9px 14px",
+                      background: "transparent",
+                      userSelect: "none",
+                      listStyle: "none",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      transition: "background 0.15s",
+                    }}
+                    onMouseEnter={(e) => { e.currentTarget.style.background = T.border; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                  >
+                    <span>Calculation Breakdown</span>
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 14 14"
+                      fill="none"
+                      style={{ transition: "transform 0.2s" }}
+                      className="details-arrow"
+                    >
+                      <path
+                        d="M3 5l4 4 4-4"
+                        stroke={T.textSub}
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </summary>
+                  <div style={{ padding: "0 14px 14px" }}>
+                    {/* Section: Annual Limit */}
+                    <div style={{ fontSize: "0.68rem", fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: T.textSub, fontFamily: T.font, marginTop: 16, marginBottom: 4, paddingBottom: 4, borderBottom: `1px solid ${T.border}` }}>Annual Limit</div>
+                    {result.usingCustomLimit ? (
+                      <SummaryLine label="IRS Maximum for Your Age" value={fc(result.maxAllowed)} indent dimmed />
+                    ) : (
+                      <>
+                        <SummaryLine label="Base Limit" value={fc(LIMITS.standard)} indent dimmed />
+                        {result.catchUpAmt > 0 && (
+                          <SummaryLine label={`Catch-Up (${result.catchUpType})`} value={fc(result.catchUpAmt)} indent dimmed />
+                        )}
+                      </>
+                    )}
+                    <SummaryLine
+                      label={result.usingCustomLimit ? "Your Goal" : "Total Limit"}
+                      value={fc(result.annualLimit)}
+                      indent bold
+                    />
+
+                    {/* Section: Year-to-Date Contributions */}
+                    <div style={{ fontSize: "0.68rem", fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: T.textSub, fontFamily: T.font, marginTop: 16, marginBottom: 4, paddingBottom: 4, borderBottom: `1px solid ${T.border}` }}>Year-to-Date Contributions</div>
+                    <SummaryLine label="Pre-Tax" value={fc(result.yPre)} indent dimmed={result.yPre === 0} />
+                    <SummaryLine label="Roth" value={fc(result.yRoth)} indent dimmed={result.yRoth === 0} />
+                    <SummaryLine label="Total Contributed" value={fc(result.totalYtdAll)} indent bold />
+
+                    {/* Section: Remaining Capacity */}
+                    <div style={{ fontSize: "0.68rem", fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: T.textSub, fontFamily: T.font, marginTop: 16, marginBottom: 4, paddingBottom: 4, borderBottom: `1px solid ${T.border}` }}>Remaining Capacity</div>
+                    <SummaryLine
+                      label={`Unused ${PLAN_YEAR} ${result.usingCustomLimit ? "Goal" : "Limit"}`}
+                      value={fc(result.rem)}
+                      indent bold
+                    />
+                    <ProjectionBlock salary={salary} age={age} strategy={result.strategy} periods={payPeriods} />
+                  </div>
+                </details>
               </div>
             ) : result.maxed ? (
               <div>
@@ -2404,7 +2619,7 @@ export default function App() {
                       lineHeight: 1.55,
                     }}
                   >
-                    Your YTD contributions of{" "}
+                    Your year-to-date contributions of{" "}
                     <strong>{fc(result.yPre + result.yRoth)}</strong> have
                     reached your {PLAN_YEAR}{" "}
                     {result.usingCustomLimit ? "goal" : "limit"} of{" "}
@@ -2413,6 +2628,7 @@ export default function App() {
                 </div>
                 {/* Collapsible Details */}
                 <details
+                  open
                   style={{
                     background: T.surfaceAlt,
                     border: `1px solid ${T.border}`,
@@ -2489,7 +2705,7 @@ export default function App() {
                     <div style={{ fontSize: "0.72rem", color: T.textSub, fontFamily: T.font, lineHeight: 1.5, marginTop: 8, paddingLeft: 12 }}>
                       You have reached your {result.usingCustomLimit ? "goal" : "limit"} of {fc(result.annualLimit)} for the year. No further contributions are needed.
                     </div>
-                    <ProjectionBlock salary={salary} age={age} fica={result.fica} strategy={result.strategy} periods={payPeriods} />
+                    <ProjectionBlock salary={salary} age={age} strategy={result.strategy} periods={payPeriods} />
                   </div>
                 </details>
                 {result.usingCustomLimit && (
@@ -2528,17 +2744,20 @@ export default function App() {
                     checksValue={result.preChecks}
                     checksLabel={result.usingCustomLimit ? "Paychecks to Goal" : "Paychecks to Limit"}
                     contribMode={result.contribMode}
-                    wide={false}
+                    wide={result.cuRem === 0}
                   />
-                  <RateCard
-                    title="Roth Contribution"
-                    pctValue={`${result.rPct}%`}
-                    dollarValue={fc(ceilDollar(result.rDpc))}
-                    checksValue={result.rChecks}
-                    checksLabel={result.usingCustomLimit ? "Paychecks to Goal" : "Paychecks to Limit"}
-                    contribMode={result.contribMode}
-                    wide={false}
-                  />
+                  {/* No Roth card when none of the goal needs to be Roth */}
+                  {result.cuRem > 0 && (
+                    <RateCard
+                      title="Roth Contribution"
+                      pctValue={`${result.rPct}%`}
+                      dollarValue={fc(ceilDollar(result.rDpc))}
+                      checksValue={result.rChecks}
+                      checksLabel={result.usingCustomLimit ? "Paychecks to Goal" : "Paychecks to Limit"}
+                      contribMode={result.contribMode}
+                      wide={false}
+                    />
+                  )}
                 </div>
                 {/* Collapsible Details */}
                 <details
@@ -2625,7 +2844,7 @@ export default function App() {
                         <SummaryLine label="Total Remaining" value={fc(result.totRem)} indent bold />
                       </>
                     )}
-                    <ProjectionBlock salary={salary} age={age} fica={result.fica} strategy={result.strategy} periods={payPeriods} />
+                    <ProjectionBlock salary={salary} age={age} strategy={result.strategy} periods={payPeriods} />
                   </div>
                 </details>
                 {(result.usingCustomLimit || (result.stdRem === 0 && result.yPre > 0) || result.highRate) && (
@@ -2773,7 +2992,7 @@ export default function App() {
                         <SummaryLine label="Total Remaining" value={fc(result.rem)} indent bold />
                       </>
                     )}
-                    <ProjectionBlock salary={salary} age={age} fica={result.fica} strategy={result.strategy} periods={payPeriods} />
+                    <ProjectionBlock salary={salary} age={age} strategy={result.strategy} periods={payPeriods} />
                   </div>
                 </details>
                 {(result.usingCustomLimit || (result.rothOnlyMode && parse(ytdPre) > 0) || (result.rothOnlyMode && parse(ytdPre) === 0 && !result.fica) || (result.rothOnlyMode && result.fica === true) || result.highRate) && (
@@ -2852,8 +3071,8 @@ export default function App() {
           }}
         >
           {result?.contribMode === "dollar"
-            ? "Dollar amounts rounded up to nearest whole dollar."
-            : "Rates rounded up to nearest whole %."}{" "}
+            ? "Dollar amounts rounded up to the nearest whole dollar."
+            : "Rates rounded up to the nearest whole percent."}{" "}
           Based on {PLAN_YEAR} IRS limits. The next year projection uses your
           current salary and the most recent IRS limits available. For
           educational use only. Not financial or tax advice. Consult your plan
